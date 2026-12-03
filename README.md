@@ -49,3 +49,5 @@ On first run the server creates a local CA in `mvp/certs/` (never committed). Se
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+Article: [UniComm: post-quantum by default, your call per endpoint](docs/articles/unicomm-post-quantum-by-default.md)

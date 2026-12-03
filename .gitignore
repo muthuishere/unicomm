@@ -1,8 +1,8 @@
 # build output
 mvp/target/
 **/node_modules/
-**/bin/
-**/obj/
+mvp/bindings/**/bin/
+mvp/bindings/**/obj/
 **/__pycache__/
 *.class
 # local certificates and keys: never commit
