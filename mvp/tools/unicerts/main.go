@@ -53,6 +53,10 @@ func main() {
 		err = add(args)
 	case "list":
 		err = list()
+	case "bundle":
+		err = bundle(args)
+	case "import":
+		err = importFiles(args)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -73,8 +77,14 @@ func usage() {
   status  [CA.pem]                       is it trusted?
   add <name|ip>... [--out DIR] [--days N]  issue a cert from the unicomm CA, trusting it if needed
   list                                   issued certificates
+  import --cert F --key F [--ca F [--trust]] [--name DOMAIN]   bring a cert/key from anywhere into ~/data/unicerts/<domain>/
+  bundle export DEST [--encrypt] [--include-ca-key]   DEST = folder or s3://bucket/prefix
+  bundle import SRC  [--out DIR] [--name CERT]        SRC = folder or s3://...; --out places one cert set for a server
+  (bundles are compatible with the Rust unicomm CLI; keys are encrypted with UNICOMM_BUNDLE_PASSPHRASE)
 
-install/remove need sudo (admin on Windows). Restart the browser afterwards.
+Everything lives in ~/data/unicerts (UNICERTS_HOME overrides): ca/ and one <domain>/ folder per cert.
+install trusts the CA in the OS store (macOS keychain, Windows Root, Linux anchors), NSS (Chrome on Linux, Firefox)
+and Firefox enterprise roots on macOS/Windows. install/remove need sudo (admin on Windows). Restart the browser afterwards.
 `)
 }
 
@@ -245,6 +255,7 @@ func status(path string) error {
 // nss adds/removes the CA in NSS databases (Chrome/Chromium on Linux, every Firefox profile) when certutil exists.
 // On Windows certutil is the OS tool, not NSS, so this is skipped there.
 func nss(add bool, path, name string) {
+	firefoxEnterpriseRoots(add)
 	if runtime.GOOS == "windows" || !have("certutil") {
 		return
 	}
@@ -276,12 +287,37 @@ func nss(add bool, path, name string) {
 
 // ---------- issuing (same home layout as the unicomm CLI: ca/ca.pem, ca/ca-key.pem, certs/<name>/) ----------
 
+// home: $UNICERTS_HOME, else ~/data/unicerts. Layout: ca/ (the local CA) and <domain>/ (cert.pem, key.pem, ca.pem) per issued or imported cert.
 func home() string {
-	if h := os.Getenv("UNICOMM_HOME"); h != "" {
+	if h := os.Getenv("UNICERTS_HOME"); h != "" {
 		return h
 	}
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".unicomm")
+	return filepath.Join(h, "data", "unicerts")
+}
+
+// certDir is where a domain's files live: ~/data/unicerts/<domain>/ ("*" becomes "_wildcard"; "ca" is reserved).
+func certDir(domain string) string {
+	d := strings.ReplaceAll(domain, "*", "_wildcard")
+	if d == "ca" {
+		d = "ca_domain"
+	}
+	return filepath.Join(home(), d)
+}
+
+// certDirs lists every domain folder (anything with a cert.pem, except ca/).
+func certDirs() []string {
+	ents, _ := os.ReadDir(home())
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && e.Name() != "ca" {
+			if _, err := os.Stat(filepath.Join(home(), e.Name(), "cert.pem")); err == nil {
+				out = append(out, e.Name())
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func writeKey(path string, k *ecdsa.PrivateKey) error {
@@ -317,6 +353,7 @@ func ensureCA() (*x509.Certificate, any, string, error) {
 		if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
 			return nil, nil, "", err
 		}
+		os.WriteFile(filepath.Join(d, "name"), []byte(t.Subject.CommonName), 0o644)
 		fmt.Println("created CA", caPath, "(key 0600, never share)")
 	}
 	ca, _, err := readCert(caPath)
@@ -384,7 +421,7 @@ func add(args []string) error {
 		return err
 	}
 	if out == "" {
-		out = filepath.Join(home(), "certs", strings.ReplaceAll(names[0], "*", "_wildcard"))
+		out = certDir(names[0])
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
@@ -400,6 +437,13 @@ func add(args []string) error {
 	if err := os.WriteFile(filepath.Join(out, "ca.pem"), caPEM, 0o644); err != nil {
 		return err
 	}
+	if store := certDir(names[0]); filepath.Clean(out) != filepath.Clean(store) {
+		os.MkdirAll(store, 0o755)
+		os.WriteFile(filepath.Join(store, "cert.pem"), append(leaf, caPEM...), 0o644)
+		kb, _ := os.ReadFile(filepath.Join(out, "key.pem"))
+		os.WriteFile(filepath.Join(store, "key.pem"), kb, 0o600)
+		os.WriteFile(filepath.Join(store, "ca.pem"), caPEM, 0o644)
+	}
 	fmt.Printf("issued %s, valid %d days (ECDSA P-384)\n  %s/cert.pem (chain)\n  %s/key.pem (0600)\n  %s/ca.pem\n", strings.Join(names, ", "), days, out, out, out)
 	if !trusted(ca) {
 		fmt.Println("the unicomm CA is not trusted on this machine yet:")
@@ -409,12 +453,9 @@ func add(args []string) error {
 }
 
 func list() error {
-	dir := filepath.Join(home(), "certs")
-	ents, _ := os.ReadDir(dir)
-	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 	n := 0
-	for _, e := range ents {
-		c, _, err := readCert(filepath.Join(dir, e.Name(), "cert.pem"))
+	for _, name := range certDirs() {
+		c, _, err := readCert(filepath.Join(home(), name, "cert.pem"))
 		if err != nil {
 			continue
 		}
@@ -427,10 +468,45 @@ func list() error {
 		for _, ip := range c.IPAddresses {
 			sans = append(sans, ip.String())
 		}
-		fmt.Printf("%-28s %-7s until %s  %s\n", e.Name(), state, c.NotAfter.Format("2006-01-02"), strings.Join(sans, " "))
+		fmt.Printf("%-28s %-7s until %s  %s\n", name, state, c.NotAfter.Format("2006-01-02"), strings.Join(sans, " "))
 	}
 	if n == 0 {
-		fmt.Println("no certificates yet (unicerts add <name>)")
+		fmt.Println("no certificates yet in", home(), "(unicerts add <domain> or unicerts import ...)")
 	}
 	return nil
+}
+
+const ffLine = "user_pref(\"security.enterprise_roots.enabled\", true); // unicerts\n"
+
+// firefoxEnterpriseRoots makes every Firefox profile on macOS/Windows trust the OS store (where install put the CA),
+// so Firefox works without NSS tools. remove takes the line out again.
+func firefoxEnterpriseRoots(add bool) {
+	home, _ := os.UserHomeDir()
+	var globs []string
+	switch runtime.GOOS {
+	case "darwin":
+		globs = []string{"Library/Application Support/Firefox/Profiles/*"}
+	case "windows":
+		globs = []string{"AppData/Roaming/Mozilla/Firefox/Profiles/*"}
+	default:
+		return
+	}
+	for _, g := range globs {
+		ps, _ := filepath.Glob(filepath.Join(home, g))
+		for _, p := range ps {
+			if st, e := os.Stat(p); e != nil || !st.IsDir() {
+				continue
+			}
+			f := filepath.Join(p, "user.js")
+			b, _ := os.ReadFile(f)
+			has := strings.Contains(string(b), ffLine)
+			if add && !has {
+				os.WriteFile(f, append(b, ffLine...), 0o644)
+				fmt.Println("  Firefox: enterprise roots on in", p)
+			} else if !add && has {
+				os.WriteFile(f, []byte(strings.ReplaceAll(string(b), ffLine, "")), 0o644)
+				fmt.Println("  Firefox: enterprise roots line removed from", p)
+			}
+		}
+	}
 }

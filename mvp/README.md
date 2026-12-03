@@ -19,15 +19,26 @@ Every handshake is logged with its group and `post_quantum`, so classical client
 ## Local console: plain HTTP, no certificate needed
 `pq-mvp` also starts a console on **http://localhost:<random port 21118-21218>/** (printed at start; `--ui-port N` pins it, `--ui-port 0` turns it off). It binds 127.0.0.1 only. It serves the same UI plus **Request any URL**: method, URL, headers, body, policy, HTTP/3, CA file and timeout, run through the core library (`POST /api/request`, same options and response as `uni_request_json`). It works against any host, for example `https://cloudflare.com/cdn-cgi/trace`. The API refuses a request unless the Host is localhost and the Content-Type is `application/json`, so other websites can't drive it from your browser. ADR-0010 (TLS everywhere) still applies to every service hop; this is a loopback-only developer console.
 
-## Certificates on your machine: `unicerts` (Go app, `mvp/tools/unicerts`)
-Build it once: `cd mvp/tools/unicerts && go build -o ../../target/unicerts .` (Go 1.24+, no dependencies; cross-compile with `GOOS=linux|windows`).
+## Certificates on your machine: `unicerts` (Go CLI, `mvp/tools/unicerts`)
+`unicerts` is the certificate CLI. It is separate from UniComm, the Rust library. Build it with `cd mvp/tools/unicerts && go build -o ../../target/unicerts .` (Go 1.24+, standard library only). Cross-compile it with `GOOS=linux|windows|darwin`.
+
+Everything is stored in **`~/data/unicerts/`** (`UNICERTS_HOME` overrides): `ca/` holds the local CA, and each cert gets its own `<domain>/` folder with cert.pem (the chain), key.pem (0600) and ca.pem.
 ```sh
-unicerts install [CA.pem]           # trust the demo CA (default certs/ca.pem) or any CA file
-unicerts remove  [CA.pem]           # untrust it (matched by fingerprint)
+unicerts install [CA.pem]        # trust a CA (default: mvp/certs/ca.pem). See the list below for where.
+unicerts remove  [CA.pem]        # undo, matched by fingerprint
 unicerts status  [CA.pem]
-unicerts add api.dev.test 10.0.0.5 --out ./mycerts   # issue a cert from the unicomm CA (~/.unicomm), trusting that CA if needed
+unicerts add api.dev.test '*.dev.test' 10.0.0.5 [--out DIR] [--days N]   # issue a P-384 cert into ~/data/unicerts/api.dev.test/, and trust the CA if needed
+unicerts import --cert c.pem --key k.pem [--ca ca.pem [--trust]] [--name DOMAIN]   # bring a cert from anywhere into ~/data/unicerts/<domain>/
+UNICOMM_BUNDLE_PASSPHRASE=… unicerts bundle export DEST [--encrypt] [--include-ca-key]   # DEST = folder or s3://bucket/prefix
+UNICOMM_BUNDLE_PASSPHRASE=… unicerts bundle import SRC [--out DIR] [--name DOMAIN]       # on the target machine
 unicerts list
 ```
+`install` puts the CA in:
+- the OS store: the macOS System keychain, Windows Root, and the Linux anchors on Debian/Ubuntu, Fedora/RHEL and Arch;
+- NSS, for Chrome/Chromium on Linux and every Firefox profile (needs `certutil`);
+- Firefox enterprise roots on macOS and Windows.
+
+Chrome, Edge and Safari read the OS store. It needs sudo (admin on Windows). Restart the browser afterwards. Bundles use the same format as the Rust `unicomm bundle`, so they can be read across tools.
 
 ## UI: https://localhost:8443/ui
 - **Build your own combination:** choose protocol (https / wss / h3 / http / ws), port (8443 hybrid / 8446 pq-required / 8445 cnsa2 / 8444 classical / 8088 plain / any), and client policy (hybrid / pq-required / cnsa2 / classical). The server runs that exact combination and shows the negotiated group, time and response.
