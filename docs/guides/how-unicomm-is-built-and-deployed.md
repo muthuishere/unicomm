@@ -57,7 +57,7 @@ The console's **Request any URL** panel sends any method, headers and body to an
 `unicerts` is a small Go app in `mvp/tools/unicerts`. Build it once: `cd mvp/tools/unicerts && go build -o ../../target/unicerts .` (Go 1.24+, no dependencies; cross-compile with `GOOS=linux|windows`).
 
 ```sh
-unicerts install            # trust the demo CA (mvp/certs/ca.pem): macOS keychain, Linux anchors, Windows Root, NSS/Firefox
+unicerts setup            # trust the demo CA (mvp/certs/ca.pem): macOS keychain, Linux anchors, Windows Root, NSS/Firefox
 unicerts status
 unicerts add myapp.test 127.0.0.1 --out ./myapp-certs   # a cert for any local name, from the unicomm CA (~/data/unicerts)
 unicerts remove             # undo, matched by fingerprint
@@ -93,7 +93,7 @@ Go, TypeScript, C# and Java have the same shape (`mvp/bindings/README.md`).
 
 1. Create the CA once (`unicomm ca init`) and issue per-service certificates: `unicerts add api.internal.example '*.svc.internal' --out ./out`.
 2. Move them to the server encrypted: `UNICOMM_BUNDLE_PASSPHRASE=… unicomm bundle export s3://bucket/certs --encrypt`, then `bundle import` on the target. Keep the passphrase in your secret store (`sec`).
-3. Trust the CA only on machines that need it: `unicerts install /path/ca.pem`.
+3. Trust the CA only on machines that need it: `unicerts setup /path/ca.pem`.
 4. Use **`pq-required`** between your own services, because both ends are yours. Use **`cnsa2`** for US national security system workloads (TCP only; browsers can't do it).
 5. Clients use the bindings with `policy: "pq-required"`. A misconfigured peer then fails loudly with `PQ_REQUIRED` instead of quietly going classical.
 
