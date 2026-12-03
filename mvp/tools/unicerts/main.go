@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	_ "embed"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -34,6 +35,9 @@ import (
 	"strings"
 	"time"
 )
+
+//go:embed SKILL.md
+var skill string
 
 func main() {
 	if len(os.Args) < 2 {
@@ -59,6 +63,8 @@ func main() {
 		err = importFiles(args)
 	case "help", "-h", "--help":
 		usage()
+	case "agent", "skill":
+		fmt.Print(skill)
 	default:
 		usage()
 		os.Exit(2)
@@ -85,6 +91,10 @@ func usage() {
 Everything lives in ~/data/unicerts (UNICERTS_HOME overrides): ca/ and one <domain>/ folder per cert.
 install trusts the CA in the OS store (macOS keychain, Windows Root, Linux anchors), NSS (Chrome on Linux, Firefox)
 and Firefox enterprise roots on macOS/Windows. install/remove need sudo (admin on Windows). Restart the browser afterwards.
+
+  agent                                  print the agent skill (decision table, rules, verify, troubleshooting)
+AI agents: run "unicerts agent" first and follow its rules (never run install/remove without the user's OK,
+never print keys, always --encrypt bundles that leave the machine).
 `)
 }
 
