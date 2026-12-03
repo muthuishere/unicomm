@@ -1,0 +1,436 @@
+// unicomm-certs: make UniComm's local certificates work in your browser and on your machine.
+//
+//	unicomm-certs install [CA.pem]             trust a CA (default: mvp/certs/ca.pem, the demo server's CA)
+//	unicomm-certs remove  [CA.pem]             untrust it (matched by fingerprint; nothing else is touched)
+//	unicomm-certs status  [CA.pem]             is it trusted?
+//	unicomm-certs add <name|ip>... [--out DIR] [--days N]   issue a P-384 cert from the unicomm CA ($UNICOMM_HOME or ~/.unicomm), trusting it if needed
+//	unicomm-certs list                         certificates issued into $UNICOMM_HOME/certs
+//
+// install/remove use the OS store: macOS System keychain, Linux anchors (Debian/Ubuntu, Fedora/RHEL), Windows Root,
+// plus NSS (Chrome on Linux, Firefox profiles) when certutil is installed. They need sudo / an admin prompt.
+// Private keys are never printed.
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	var err error
+	switch cmd {
+	case "install":
+		err = install(caArg(args))
+	case "remove", "uninstall":
+		err = remove(caArg(args))
+	case "status":
+		err = status(caArg(args))
+	case "add":
+		err = add(args)
+	case "list":
+		err = list()
+	case "help", "-h", "--help":
+		usage()
+	default:
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Print(`unicomm-certs: local certificates that your browser and machine trust
+
+  install [CA.pem]                       trust a CA (default: mvp/certs/ca.pem)
+  remove  [CA.pem]                       untrust it (matched by fingerprint)
+  status  [CA.pem]                       is it trusted?
+  add <name|ip>... [--out DIR] [--days N]  issue a cert from the unicomm CA, trusting it if needed
+  list                                   issued certificates
+
+install/remove need sudo (admin on Windows). Restart the browser afterwards.
+`)
+}
+
+// ---------- CA files ----------
+
+func caArg(args []string) string {
+	if len(args) > 0 {
+		return args[0]
+	}
+	for _, c := range []string{"certs/ca.pem", "mvp/certs/ca.pem", "../../certs/ca.pem"} {
+		if _, err := os.Stat(c); err == nil {
+			p, _ := filepath.Abs(c)
+			return p
+		}
+	}
+	return "certs/ca.pem"
+}
+
+func readCert(path string) (*x509.Certificate, []byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("no CA at %s (start pq-mvp once, or pass a CA file): %w", path, err)
+	}
+	blk, _ := pem.Decode(b)
+	if blk == nil || blk.Type != "CERTIFICATE" {
+		return nil, nil, fmt.Errorf("%s is not a PEM certificate", path)
+	}
+	c, err := x509.ParseCertificate(blk.Bytes)
+	return c, b, err
+}
+
+func fp256(c *x509.Certificate) string {
+	s := sha256.Sum256(c.Raw)
+	return strings.ToUpper(hex.EncodeToString(s[:]))
+}
+func fp1(c *x509.Certificate) string {
+	s := sha1.Sum(c.Raw)
+	return strings.ToUpper(hex.EncodeToString(s[:]))
+}
+func nick(c *x509.Certificate) string { return "unicomm-" + fp256(c)[:16] }
+
+// ---------- trust store ----------
+
+func run(name string, arg ...string) error {
+	fmt.Println("  $", name, strings.Join(arg, " "))
+	c := exec.Command(name, arg...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return c.Run()
+}
+
+func have(name string) bool { _, err := exec.LookPath(name); return err == nil }
+
+var linuxAnchors = []struct{ dir, refresh string }{
+	{"/usr/local/share/ca-certificates", "update-ca-certificates"},
+	{"/etc/pki/ca-trust/source/anchors", "update-ca-trust"},
+	{"/etc/ca-certificates/trust-source/anchors", "trust"},
+}
+
+func install(path string) error {
+	c, _, err := readCert(path)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("trusting %q (%s)\n", c.Subject.CommonName, path)
+	if !c.IsCA {
+		return errors.New("that certificate is not a CA; pass the ca.pem, not a leaf")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		err = run("sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", path)
+	case "linux":
+		err = errors.New("unknown distro: copy the CA into your trust anchor directory")
+		for _, a := range linuxAnchors {
+			if st, e := os.Stat(a.dir); e == nil && st.IsDir() {
+				if err = run("sudo", "cp", path, filepath.Join(a.dir, nick(c)+".crt")); err == nil {
+					if a.refresh == "trust" {
+						err = run("sudo", "trust", "extract-compat")
+					} else {
+						err = run("sudo", a.refresh)
+					}
+				}
+				break
+			}
+		}
+	case "windows":
+		err = run("certutil", "-addstore", "-f", "Root", path)
+	default:
+		err = fmt.Errorf("unsupported OS %s", runtime.GOOS)
+	}
+	if err != nil {
+		return err
+	}
+	nss(true, path, nick(c))
+	fmt.Println("done. Restart the browser (Chrome/Edge/Safari use the OS store; Firefox via NSS or security.enterprise_roots.enabled).")
+	return nil
+}
+
+func remove(path string) error {
+	c, _, err := readCert(path)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("removing trust for %q\n", c.Subject.CommonName)
+	switch runtime.GOOS {
+	case "darwin":
+		if trusted(c) {
+			err = run("sudo", "security", "delete-certificate", "-Z", fp1(c), "/Library/Keychains/System.keychain")
+		} else {
+			fmt.Println("  not in the System keychain")
+		}
+	case "linux":
+		for _, a := range linuxAnchors {
+			f := filepath.Join(a.dir, nick(c)+".crt")
+			if _, e := os.Stat(f); e == nil {
+				if err = run("sudo", "rm", f); err == nil {
+					switch a.refresh {
+					case "update-ca-certificates":
+						err = run("sudo", a.refresh, "--fresh")
+					case "trust":
+						err = run("sudo", "trust", "extract-compat")
+					default:
+						err = run("sudo", a.refresh)
+					}
+				}
+			}
+		}
+	case "windows":
+		err = run("certutil", "-delstore", "Root", fp1(c))
+	}
+	nss(false, path, nick(c))
+	if err == nil {
+		fmt.Println("done. Restart the browser.")
+	}
+	return err
+}
+
+func trusted(c *x509.Certificate) bool {
+	switch runtime.GOOS {
+	case "darwin":
+		out, _ := exec.Command("security", "find-certificate", "-a", "-Z", "/Library/Keychains/System.keychain").Output()
+		return strings.Contains(strings.ToUpper(string(out)), fp1(c))
+	case "linux":
+		for _, a := range linuxAnchors {
+			if _, e := os.Stat(filepath.Join(a.dir, nick(c)+".crt")); e == nil {
+				return true
+			}
+		}
+	case "windows":
+		return exec.Command("certutil", "-verifystore", "Root", fp1(c)).Run() == nil
+	}
+	return false
+}
+
+func status(path string) error {
+	c, _, err := readCert(path)
+	if err != nil {
+		return err
+	}
+	if trusted(c) {
+		fmt.Printf("trusted: %s (%s)\n", c.Subject.CommonName, path)
+		return nil
+	}
+	fmt.Printf("NOT trusted: %s (%s)  -> unicomm-certs install\n", c.Subject.CommonName, path)
+	os.Exit(1)
+	return nil
+}
+
+// nss adds/removes the CA in NSS databases (Chrome/Chromium on Linux, every Firefox profile) when certutil exists.
+// On Windows certutil is the OS tool, not NSS, so this is skipped there.
+func nss(add bool, path, name string) {
+	if runtime.GOOS == "windows" || !have("certutil") {
+		return
+	}
+	home, _ := os.UserHomeDir()
+	var dbs []string
+	if st, e := os.Stat(filepath.Join(home, ".pki/nssdb")); e == nil && st.IsDir() {
+		dbs = append(dbs, filepath.Join(home, ".pki/nssdb"))
+	}
+	for _, g := range []string{"Library/Application Support/Firefox/Profiles/*", ".mozilla/firefox/*", "snap/firefox/common/.mozilla/firefox/*"} {
+		m, _ := filepath.Glob(filepath.Join(home, g))
+		for _, p := range m {
+			if _, e := os.Stat(filepath.Join(p, "cert9.db")); e == nil {
+				dbs = append(dbs, p)
+			}
+		}
+	}
+	for _, d := range dbs {
+		var e error
+		if add {
+			e = exec.Command("certutil", "-d", "sql:"+d, "-A", "-t", "C,,", "-n", name, "-i", path).Run()
+		} else {
+			e = exec.Command("certutil", "-d", "sql:"+d, "-D", "-n", name).Run()
+		}
+		if e == nil {
+			fmt.Printf("  NSS: %s %s\n", map[bool]string{true: "trusted in", false: "removed from"}[add], d)
+		}
+	}
+}
+
+// ---------- issuing (same home layout as the unicomm CLI: ca/ca.pem, ca/ca-key.pem, certs/<name>/) ----------
+
+func home() string {
+	if h := os.Getenv("UNICOMM_HOME"); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, ".unicomm")
+}
+
+func writeKey(path string, k *ecdsa.PrivateKey) error {
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600)
+}
+
+func serial() *big.Int { n, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127)); return n }
+
+// ensureCA creates a P-384 CA in $UNICOMM_HOME/ca if none exists (no-op otherwise).
+func ensureCA() (*x509.Certificate, any, string, error) {
+	d := filepath.Join(home(), "ca")
+	caPath, keyPath := filepath.Join(d, "ca.pem"), filepath.Join(d, "ca-key.pem")
+	if _, err := os.Stat(caPath); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, nil, "", err
+		}
+		k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		host, _ := os.Hostname()
+		t := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "UniComm Local CA (" + host + ")", Organization: []string{"UniComm local development"}},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0), IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
+			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+		der, err := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if err := writeKey(keyPath, k); err != nil {
+			return nil, nil, "", err
+		}
+		if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+			return nil, nil, "", err
+		}
+		fmt.Println("created CA", caPath, "(key 0600, never share)")
+	}
+	ca, _, err := readCert(caPath)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	kb, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("CA key missing (%s): %w", keyPath, err)
+	}
+	blk, _ := pem.Decode(kb)
+	if blk == nil {
+		return nil, nil, "", errors.New("CA key is not PEM")
+	}
+	key, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+	if err != nil {
+		if ek, e2 := x509.ParseECPrivateKey(blk.Bytes); e2 == nil {
+			key, err = ek, nil
+		}
+	}
+	return ca, key, caPath, err
+}
+
+func add(args []string) error {
+	var names []string
+	out, days := "", 397
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--out":
+			i++
+			if i < len(args) {
+				out = args[i]
+			}
+		case "--days":
+			i++
+			if i < len(args) {
+				days, _ = strconv.Atoi(args[i])
+			}
+		default:
+			names = append(names, args[i])
+		}
+	}
+	if len(names) == 0 {
+		return errors.New("usage: unicomm-certs add <name|ip>... [--out DIR] [--days N]")
+	}
+	if days < 1 || days > 397 {
+		return errors.New("--days must be 1..397 (browsers reject longer leaf lifetimes)")
+	}
+	ca, caKey, caPath, err := ensureCA()
+	if err != nil {
+		return err
+	}
+	k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	t := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: names[0]}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(0, 0, days),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
+	for _, n := range names {
+		if ip := net.ParseIP(n); ip != nil {
+			t.IPAddresses = append(t.IPAddresses, ip)
+		} else {
+			t.DNSNames = append(t.DNSNames, n)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, t, ca, &k.PublicKey, caKey)
+	if err != nil {
+		return err
+	}
+	if out == "" {
+		out = filepath.Join(home(), "certs", strings.ReplaceAll(names[0], "*", "_wildcard"))
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	caPEM, _ := os.ReadFile(caPath)
+	leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(filepath.Join(out, "cert.pem"), append(leaf, caPEM...), 0o644); err != nil {
+		return err
+	}
+	if err := writeKey(filepath.Join(out, "key.pem"), k); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "ca.pem"), caPEM, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("issued %s, valid %d days (ECDSA P-384)\n  %s/cert.pem (chain)\n  %s/key.pem (0600)\n  %s/ca.pem\n", strings.Join(names, ", "), days, out, out, out)
+	if !trusted(ca) {
+		fmt.Println("the unicomm CA is not trusted on this machine yet:")
+		return install(caPath)
+	}
+	return nil
+}
+
+func list() error {
+	dir := filepath.Join(home(), "certs")
+	ents, _ := os.ReadDir(dir)
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+	n := 0
+	for _, e := range ents {
+		c, _, err := readCert(filepath.Join(dir, e.Name(), "cert.pem"))
+		if err != nil {
+			continue
+		}
+		n++
+		state := "valid"
+		if time.Now().After(c.NotAfter) {
+			state = "EXPIRED"
+		}
+		sans := append([]string{}, c.DNSNames...)
+		for _, ip := range c.IPAddresses {
+			sans = append(sans, ip.String())
+		}
+		fmt.Printf("%-28s %-7s until %s  %s\n", e.Name(), state, c.NotAfter.Format("2006-01-02"), strings.Join(sans, " "))
+	}
+	if n == 0 {
+		fmt.Println("no certificates yet (unicomm-certs add <name>)")
+	}
+	return nil
+}

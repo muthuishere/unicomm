@@ -19,20 +19,21 @@ Every handshake is logged with its group and `post_quantum`, so classical client
 ## Local console: plain HTTP, no certificate needed
 `pq-mvp` also starts a console on **http://localhost:<random port 21118-21218>/** (printed at start; `--ui-port N` pins it, `--ui-port 0` turns it off). It binds 127.0.0.1 only. It serves the same UI plus **Request any URL**: method, URL, headers, body, policy, HTTP/3, CA file and timeout, run through the core library (`POST /api/request`, same options and response as `uni_request_json`). It works against any host, for example `https://cloudflare.com/cdn-cgi/trace`. The API refuses a request unless the Host is localhost and the Content-Type is `application/json`, so other websites can't drive it from your browser. ADR-0010 (TLS everywhere) still applies to every service hop; this is a loopback-only developer console.
 
-## Certificates on your machine: `./certs.sh`
+## Certificates on your machine: `unicomm-certs` (Go app, `mvp/tools/certs`)
+Build it once: `cd mvp/tools/certs && go build -o ../../target/unicomm-certs .` (Go 1.24+, no dependencies; cross-compile with `GOOS=linux|windows`).
 ```sh
-./certs.sh install [CA.pem]           # trust the demo CA (default certs/ca.pem) or any CA file
-./certs.sh remove  [CA.pem]           # untrust it (matched by fingerprint)
-./certs.sh status  [CA.pem]
-./certs.sh add api.dev.test 10.0.0.5 --out ./mycerts   # issue a cert from the unicomm CA (~/.unicomm), trusting that CA if needed
-./certs.sh list
+unicomm-certs install [CA.pem]           # trust the demo CA (default certs/ca.pem) or any CA file
+unicomm-certs remove  [CA.pem]           # untrust it (matched by fingerprint)
+unicomm-certs status  [CA.pem]
+unicomm-certs add api.dev.test 10.0.0.5 --out ./mycerts   # issue a cert from the unicomm CA (~/.unicomm), trusting that CA if needed
+unicomm-certs list
 ```
 
 ## UI: https://localhost:8443/ui
 - **Build your own combination:** choose protocol (https / wss / h3 / http / ws), port (8443 hybrid / 8446 pq-required / 8445 cnsa2 / 8444 classical / 8088 plain / any), and client policy (hybrid / pq-required / cnsa2 / classical). The server runs that exact combination and shows the negotiated group, time and response.
 - **Server-side matrix:** the 22 standard cases (`probe::CASES`), with a Run all button.
 - **Your browser → server:** what your own browser negotiates (Chrome/Edge/Firefox/Safari 26 show X25519MLKEM768).
-- **First time (once):** the server creates a local CA (`certs/ca.pem`, like mkcert) and a localhost cert signed by it. Trust it with `./certs.sh install` (sudo; macOS keychain, Linux anchors, Windows Root, plus NSS/Firefox when `certutil` exists), then restart the browser. Undo: `./certs.sh remove`. Check: `./certs.sh status`.
+- **First time (once):** the server creates a local CA (`certs/ca.pem`, like mkcert) and a localhost cert signed by it. Trust it with `unicomm-certs install` (sudo; macOS keychain, Linux anchors, Windows Root, plus NSS/Firefox when `certutil` exists), then restart the browser. Undo: `unicomm-certs remove`. Check: `unicomm-certs status`.
 - If Chrome shows ERR_INVALID_HTTP_RESPONSE from an older run, clear its cached HTTP/3 hint at chrome://net-internals/#sockets → "Flush socket pools", or restart Chrome.
 - APIs: `/api/cases`, `/api/run/{id}`, `/api/custom?proto=&port=&kx=&path=&msg=`.
 

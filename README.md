@@ -36,7 +36,7 @@ cargo build --release
 ./target/release/pqcurl https://localhost:8443/  # curl-like client; reports whether the session is post-quantum
 ./target/release/pqcurl --http3 https://localhost:8443/
 ./bindings/test-all.sh                           # all five bindings against the running server
-./certs.sh install                               # trust the local CA so browsers open https://localhost:8443 (./certs.sh remove to undo)
+unicomm-certs install                               # trust the local CA so browsers open https://localhost:8443 (unicomm-certs remove to undo)
 ```
 
 The server also prints a plain-HTTP local console, `http://localhost:211xx/` (127.0.0.1 only), where you can send any request with any policy through the library. On first run the server creates a local CA in `mvp/certs/` (never committed). See [mvp/README.md](mvp/README.md) for ports, the UI and the `unicomm` CLI.
