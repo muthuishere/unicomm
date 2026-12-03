@@ -53,8 +53,10 @@ func main() {
 		err = remove(caArg(args))
 	case "status":
 		err = status(caArg(args))
-	case "add":
+	case "add", "generate", "gen", "new":
 		err = add(args)
+	case "ca":
+		err = caCmd(args)
 	case "list":
 		err = list()
 	case "bundle":
@@ -81,7 +83,9 @@ func usage() {
   install [CA.pem]                       trust a CA (default: mvp/certs/ca.pem)
   remove  [CA.pem]                       untrust it (matched by fingerprint)
   status  [CA.pem]                       is it trusted?
-  add <name|ip>... [--out DIR] [--days N]  issue a cert from the unicomm CA, trusting it if needed
+  generate <name|ip>... [--out DIR] [--days N]  built-in generator (alias: add, new): P-384 cert into ~/data/unicerts/<domain>/,
+                                         creating the local CA on first use and trusting it if needed
+  ca init | ca show                      create (no-op if present) / show the local CA in ~/data/unicerts/ca
   list                                   issued certificates
   import --cert F --key F [--ca F [--trust]] [--name DOMAIN]   bring a cert/key from anywhere into ~/data/unicerts/<domain>/
   bundle export DEST [--encrypt] [--include-ca-key]   DEST = folder or s3://bucket/prefix
@@ -519,4 +523,20 @@ func firefoxEnterpriseRoots(add bool) {
 			}
 		}
 	}
+}
+
+func caCmd(args []string) error {
+	if len(args) == 0 || (args[0] != "init" && args[0] != "show") {
+		return errors.New("usage: unicerts ca init | ca show")
+	}
+	ca, _, path, err := ensureCA()
+	if err != nil {
+		return err
+	}
+	state := "NOT trusted (unicerts install " + path + ")"
+	if trusted(ca) {
+		state = "trusted"
+	}
+	fmt.Printf("%s\n  %s\n  valid until %s, ECDSA P-384, %s\n", ca.Subject.CommonName, path, ca.NotAfter.Format("2006-01-02"), state)
+	return nil
 }

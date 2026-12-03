@@ -16,7 +16,8 @@ Run `unicerts agent` to print this file and `unicerts help` for the short usage.
 ## Decide first
 | The user wants… | Do |
 |---|---|
-| https on localhost | `unicerts add localhost 127.0.0.1 ::1`, then ask the user before trust runs (see rule 1) |
+| a new certificate (built-in generator) | `unicerts generate <name|ip>...` (aliases: add, new). The CA is created on first use; `unicerts ca init` / `ca show` manage it explicitly |
+| https on localhost | `unicerts generate localhost 127.0.0.1 ::1`, then ask the user before trust runs (see rule 1) |
 | a cert for an internal or staging name | `unicerts add api.dev.example.com '*.dev.example.com' [--out DIR]` (it works only where the CA is trusted) |
 | the browser to trust the UniComm demo server | `unicerts install` (default CA: mvp/certs/ca.pem) or `unicerts install path/ca.pem` |
 | to use a cert they already have | `unicerts import --cert c.pem --key k.pem [--ca ca.pem [--trust]] [--name DOMAIN]` |
