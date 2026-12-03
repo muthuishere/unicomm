@@ -146,6 +146,59 @@ func run(name string, arg ...string) error {
 	return c.Run()
 }
 
+// isTTY: is stdin an interactive terminal (so sudo can prompt there)?
+func isTTY() bool {
+	// /dev/null is also a char device, so test for a controlling terminal sudo can actually prompt on.
+	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+
+// admin runs a command with admin rights: sudo in a terminal; otherwise the OS password dialog
+// (macOS osascript "with administrator privileges", Linux pkexec, Windows UAC via PowerShell RunAs).
+func admin(name string, arg ...string) error {
+	switch {
+	case runtime.GOOS == "windows":
+		if exec.Command("net", "session").Run() == nil { // already elevated
+			return run(name, arg...)
+		}
+		q := make([]string, len(arg))
+		for i, a := range arg {
+			q[i] = "'" + strings.ReplaceAll(a, "'", "''") + "'"
+		}
+		return run("powershell", "-NoProfile", "-Command", "Start-Process -Wait -Verb RunAs -FilePath '"+name+"' -ArgumentList "+strings.Join(q, ","))
+	case os.Geteuid() == 0:
+		return run(name, arg...)
+	case isTTY():
+		return run("sudo", append([]string{name}, arg...)...)
+	case runtime.GOOS == "darwin":
+		cmd := shq(name)
+		for _, a := range arg {
+			cmd += " " + shq(a)
+		}
+		script := "do shell script " + strconvQuote(cmd) + " with prompt \"unicerts wants to change the certificate trust store\" with administrator privileges"
+		return run("osascript", "-e", script)
+	case have("pkexec"):
+		return run("pkexec", append([]string{name}, arg...)...)
+	default:
+		return run("sudo", append([]string{name}, arg...)...)
+	}
+}
+
+func strconvQuote(s string) string {
+	return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(s) + "\""
+}
+
+func inKeychain(c *x509.Certificate, kc string) bool {
+	out, _ := exec.Command("security", "find-certificate", "-a", "-Z", kc).Output()
+	return strings.Contains(strings.ToUpper(string(out)), fp1(c))
+}
+
 func have(name string) bool { _, err := exec.LookPath(name); return err == nil }
 
 var linuxAnchors = []struct{ dir, refresh string }{
@@ -165,23 +218,29 @@ func install(path string) error {
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		err = run("sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", path)
+		if isTTY() {
+			err = admin("security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", path)
+		} else {
+			// No terminal (IDE, agent, double-click): trust in the user's login keychain; macOS shows its own confirmation dialog.
+			h, _ := os.UserHomeDir()
+			err = run("security", "add-trusted-cert", "-r", "trustRoot", "-k", filepath.Join(h, "Library/Keychains/login.keychain-db"), path)
+		}
 	case "linux":
 		err = errors.New("unknown distro: copy the CA into your trust anchor directory")
 		for _, a := range linuxAnchors {
 			if st, e := os.Stat(a.dir); e == nil && st.IsDir() {
-				if err = run("sudo", "cp", path, filepath.Join(a.dir, nick(c)+".crt")); err == nil {
+				if err = admin("cp", path, filepath.Join(a.dir, nick(c)+".crt")); err == nil {
 					if a.refresh == "trust" {
-						err = run("sudo", "trust", "extract-compat")
+						err = admin("trust", "extract-compat")
 					} else {
-						err = run("sudo", a.refresh)
+						err = admin(a.refresh)
 					}
 				}
 				break
 			}
 		}
 	case "windows":
-		err = run("certutil", "-addstore", "-f", "Root", path)
+		err = admin("certutil", "-addstore", "-f", "Root", path)
 	default:
 		err = fmt.Errorf("unsupported OS %s", runtime.GOOS)
 	}
@@ -201,29 +260,33 @@ func remove(path string) error {
 	fmt.Printf("removing trust for %q\n", c.Subject.CommonName)
 	switch runtime.GOOS {
 	case "darwin":
-		if trusted(c) {
-			err = run("sudo", "security", "delete-certificate", "-Z", fp1(c), "/Library/Keychains/System.keychain")
-		} else {
-			fmt.Println("  not in the System keychain")
+		h, _ := os.UserHomeDir()
+		login := filepath.Join(h, "Library/Keychains/login.keychain-db")
+		if inKeychain(c, login) {
+			exec.Command("security", "remove-trusted-cert", path).Run()
+			err = run("security", "delete-certificate", "-Z", fp1(c), login)
+		}
+		if err == nil && inKeychain(c, "/Library/Keychains/System.keychain") {
+			err = admin("security", "delete-certificate", "-t", "-Z", fp1(c), "/Library/Keychains/System.keychain")
 		}
 	case "linux":
 		for _, a := range linuxAnchors {
 			f := filepath.Join(a.dir, nick(c)+".crt")
 			if _, e := os.Stat(f); e == nil {
-				if err = run("sudo", "rm", f); err == nil {
+				if err = admin("rm", f); err == nil {
 					switch a.refresh {
 					case "update-ca-certificates":
-						err = run("sudo", a.refresh, "--fresh")
+						err = admin(a.refresh, "--fresh")
 					case "trust":
-						err = run("sudo", "trust", "extract-compat")
+						err = admin("trust", "extract-compat")
 					default:
-						err = run("sudo", a.refresh)
+						err = admin(a.refresh)
 					}
 				}
 			}
 		}
 	case "windows":
-		err = run("certutil", "-delstore", "Root", fp1(c))
+		err = admin("certutil", "-delstore", "Root", fp1(c))
 	}
 	nss(false, path, nick(c))
 	if err == nil {
@@ -235,8 +298,15 @@ func remove(path string) error {
 func trusted(c *x509.Certificate) bool {
 	switch runtime.GOOS {
 	case "darwin":
-		out, _ := exec.Command("security", "find-certificate", "-a", "-Z", "/Library/Keychains/System.keychain").Output()
-		return strings.Contains(strings.ToUpper(string(out)), fp1(c))
+		// trusted = macOS accepts it as an SSL root (not merely present in a keychain)
+		f, err := os.CreateTemp("", "unicerts-*.pem")
+		if err != nil {
+			return false
+		}
+		defer os.Remove(f.Name())
+		pem.Encode(f, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
+		f.Close()
+		return exec.Command("security", "verify-cert", "-q", "-c", f.Name(), "-p", "ssl").Run() == nil
 	case "linux":
 		for _, a := range linuxAnchors {
 			if _, e := os.Stat(filepath.Join(a.dir, nick(c)+".crt")); e == nil {
