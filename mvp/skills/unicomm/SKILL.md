@@ -1,0 +1,68 @@
+---
+name: unicomm
+description: Create and manage TLS certificates with mandatory post-quantum TLS for UniComm on any OS — local CA, crypto inventory (CBOM), ML-DSA-87 release signing, certs for localhost or any internal domain, trust install/uninstall (macOS/Windows/Linux/NSS), encrypted bundles to a folder or S3, PQ test server and client. Trigger: set up local https, trust the dev CA, issue a cert for <domain>, move certs to a server, test post-quantum TLS, why is my cert untrusted.
+---
+
+# unicomm: instructions for agents
+
+`unicomm` is a single binary. Every command is non-interactive except where noted. Exit code 0 means success, non-zero means failure (read stderr).
+Run `unicomm agent` to print this file. Run `unicomm <cmd> --help` for flags.
+
+## Decide first
+| The user wants… | Do |
+|---|---|
+| https/wss on localhost | `unicomm ca init` → `unicomm cert issue localhost 127.0.0.1 ::1 --out ./certs` → ask the user to run `unicomm trust install` (needs sudo/UAC) |
+| a cert for an internal/staging domain | `unicomm cert issue api.dev.example.com '*.dev.example.com' --out <dir>` (works only where the CA is trusted) |
+| a **public** internet domain | do NOT use the local CA. Use ACME (Let's Encrypt). Visitors must never be asked to install a root |
+| move certs to a server / CI / teammates | `UNICOMM_BUNDLE_PASSPHRASE=… unicomm bundle export <dir or s3://…> --encrypt` then `bundle import … --out <dir>` on the target |
+| check post-quantum TLS | `pqcurl https://host/` (default: requires X25519MLKEM768, exit 3 if not PQ) or `pqcurl --http3 …` |
+| see what is installed | `unicomm doctor` |
+| crypto inventory / audit / "what weak crypto do we have" | `unicomm cbom` (table) or `unicomm cbom --json` (CycloneDX 1.6); add `--scan host:port` for live endpoints. Exit 4 = HIGH finding (for example a P-256 or classical-only endpoint) |
+| sign or verify a release artefact | `unicomm sign keygen` (once) → `unicomm sign sign <file>` → `unicomm sign verify <file>` (ML-DSA-87, writes `<file>.sig`) |
+| call a PQ endpoint from code | use a binding (`bindings/{go,python,ts,csharp,java}`): `Client().request(url)`; same shape and error codes in each language |
+
+## Rules
+1. **Never run `trust install` / `trust uninstall` without the user's explicit OK.** They change the OS trust store and need sudo/UAC. Run `unicomm --dry-run trust install` first and show the commands.
+2. **Never print, cat, or upload `ca-key.pem` or `key.pem`.** Pass them by path. Don't add `--include-ca-key` unless the user asks for a shared team CA.
+3. **Bundles that leave the machine must use `--encrypt`.** Get `UNICOMM_BUNDLE_PASSPHRASE` from the user's secret store (e.g. `sec run UNICOMM_BUNDLE_PASSPHRASE -- unicomm bundle export …`), never inline it in a command you show, and never write it to a file.
+4. Post-quantum is mandatory everywhere (ADR-0014): there is no prefer and no off, and a classical peer is refused with `PQ_REQUIRED`. Report it and point the peer at a PQ-capable stack (OpenSSL 3.5+, Go 1.24+, current browsers). Never try to disable PQ. `pqcurl --prefer/--classical` were removed.
+5. Classical/plain endpoints (`pq-mvp --demo-insecure`) are for comparison only. Never deploy them.
+6. Compliance: default = X25519MLKEM768 (RFC 10024; NIST IR 8547 / EO 14412 / NSA advisory PP-26-4956 OK). For US national security systems, CNSA 2.0 requires ML-KEM-1024 only, AES-256 and ML-DSA-87 (profile `cnsa2`, ADR-0016; it does not work with browsers). Say so if the user mentions DoD/NSS. Certificates should be P-384 (ADR-0015). The pq-mvp server and `unicomm ca init` / `cert issue` / `ca rotate` all issue P-384. Report the HIGH/MEDIUM findings from `cbom` for reissue.
+7. Never print or upload `$UNICOMM_HOME/signing/mldsa87.key`.
+
+## Commands
+```
+unicomm ca init [--name N]          create the local CA in $UNICOMM_HOME (default ~/.unicomm); no-op if it exists
+unicomm ca show
+unicomm cert issue <names…> [--out DIR] [--days N≤397]   DNS names, wildcards, IPs; writes cert.pem (chain), key.pem (0600), ca.pem
+unicomm cert list                   name, validity (verified with webpki), SANs
+unicomm trust install|uninstall     macOS keychain / Windows Root / Linux anchors / NSS  (sudo/UAC)   [--dry-run]
+unicomm trust status
+unicomm bundle export DEST [--encrypt] [--include-ca-key]   DEST = folder or s3://bucket/prefix (needs aws CLI)
+unicomm bundle import SRC [--out DIR] [--name CERT]
+unicomm doctor
+unicomm cbom [--json] [--scan HOST:PORT…] [--dir DIR…]   inventory vs CNSA 2.0; exit 4 on HIGH
+unicomm sign keygen|pubkey|sign FILE|verify FILE          ML-DSA-87 detached signatures (FILE.sig)
+unicomm agent                       print these instructions
+pq-mvp --profile cnsa2              adds the CNSA 2.0 listener on :8445 (MLKEM1024, AES-256-GCM-SHA384, ML-DSA-87 leaf); metrics at https://localhost:8443/metrics
+(other new flags: see `unicomm --help`, `pqcurl --help`; pq-mvp has no --help, it starts the server)
+pqcurl [--http3] [--profile default|cnsa2] [-d MSG] [--cacert F] URL   prints key_exchange on stderr (see pqcurl --help)
+pq-mvp [--demo-insecure] [--profile cnsa2]   test server: https/wss/h3 on :8443 (PQ, require-only), UI at https://localhost:8443/ui
+```
+
+## Verify your work
+- After `cert issue`: `unicomm cert list` shows `valid`.
+- After deploying certs: `pqcurl https://<host>:<port>/` prints `key_exchange=X25519MLKEM768 post_quantum=true`.
+- After `trust install`: `unicomm trust status` says trusted; the browser opens https://localhost:8443 without a warning (restart the browser first).
+
+## Troubleshooting
+| Symptom | Cause, fix |
+|---|---|
+| browser "not private" | CA not trusted → user runs `unicomm trust install`, restarts browser |
+| ERR_INVALID_HTTP_RESPONSE | stale HTTP/3 alt-svc from an old run → chrome://net-internals/#sockets flush or restart Chrome |
+| `invalid peer certificate: BadSignature` | cert.pem and ca.pem from different CAs → reissue with `cert issue … --out` |
+| `PQ_REQUIRED` (bindings) / `HandshakeFailure` | peer has no ML-KEM group, or the profiles differ (default vs cnsa2) → upgrade the peer or use the same profile on both ends |
+| `NoKxGroupsInCommon` | the peer has no ML-KEM (expected on require-only listeners); use a PQ-capable client (pqcurl, OpenSSL ≥3.5, current browsers) |
+| macOS curl shows X25519 | system curl uses LibreSSL without ML-KEM; use pqcurl |
+| `wrong passphrase or corrupted bundle` | wrong UNICOMM_BUNDLE_PASSPHRASE |
+| Linux: trust install says unsupported distro | copy ca.pem into the distro's anchor dir manually and run its refresh command |

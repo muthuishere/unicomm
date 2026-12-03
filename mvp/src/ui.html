@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniComm · Post-Quantum MVP</title>
+<style>
+:root{--bg:#0b0d10;--card:#13171c;--line:#232a32;--fg:#e6e9ee;--mut:#8b95a3;--ok:#3ecf8e;--bad:#ff5d5d;--pq:#8b7cff;--warn:#f5b84b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:32px 20px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 10px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.sub{color:var(--mut)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card .k{color:var(--mut);font-size:12px}.card .v{font-size:20px;font-weight:600;margin-top:4px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--mut);font-weight:500;font-size:12px}tr:last-child td{border-bottom:0}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
+.pass{background:#3ecf8e22;color:var(--ok)}.fail{background:#ff5d5d22;color:var(--bad)}.pend{background:#8b95a322;color:var(--mut)}
+.pqt{background:#8b7cff26;color:var(--pq)}.cl{background:#f5b84b22;color:var(--warn)}.none{background:#ff5d5d22;color:var(--bad)}
+.det{color:var(--mut);font:12px ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;max-width:520px}
+button{background:var(--pq);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:600;cursor:pointer}
+button.sec{background:transparent;border:1px solid var(--line);color:var(--fg)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.note{color:var(--mut);font-size:12px;margin-top:8px}
+select,input{background:#1c2229;color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:7px 8px;font:13px inherit;margin-left:6px}
+label{color:var(--mut);font-size:12px}
+code{font:12px ui-monospace,Menlo,monospace;background:#1c2229;padding:1px 6px;border-radius:5px}
+</style></head><body><main>
+<h1>UniComm · Post-Quantum MVP</h1>
+<div class="sub">Plain HTTP vs classical TLS vs hybrid <b>X25519MLKEM768</b>, over HTTP/1.1, WebSocket and HTTP/3. Phase 1: post-quantum is always on.</div>
+
+<div class="cards">
+  <div class="card"><div class="k">This page was loaded over</div><div class="v" id="me">…</div></div>
+  <div class="card"><div class="k">Server-side matrix</div><div class="v" id="score">not run</div></div>
+  <div class="card"><div class="k">Endpoints</div><div class="v" style="font-size:13px;font-weight:500">
+    <code>:8443</code> PQ https · wss · h3<br><code>:8444</code> classical (demo)<br><code>:8088</code> plain http (demo)</div></div>
+</div>
+
+<h2>Build your own combination</h2>
+<div class="card">
+<div class="row">
+  <label>Protocol <select id="c-proto"><option>https</option><option>wss</option><option>h3</option><option>http</option><option>ws</option></select></label>
+  <label>Port <select id="c-port"><option value="8443">8443 · post-quantum</option><option value="8444">8444 · classical (demo)</option><option value="8088">8088 · plain (demo)</option></select>
+    <input id="c-portx" placeholder="or custom" size="7"></label>
+  <label>Client key exchange <select id="c-kx"><option value="require">require PQ (X25519MLKEM768 only)</option><option value="prefer">prefer PQ (hybrid first, classical fallback)</option><option value="classical">classical only (X25519/P-256)</option></select></label>
+</div>
+<div class="row" style="margin-top:10px">
+  <label>Path <input id="c-path" value="/" size="10"></label>
+  <label>Body / WS message <input id="c-msg" placeholder="(empty = GET)" size="22"></label>
+  <button onclick="custom()">Run</button>
+</div>
+<div class="note">Hints: ws/wss use path <code>/ws</code>. http/ws ignore the key-exchange choice. h3 to :8443 with "classical" should be refused.</div>
+<table style="margin-top:10px"><thead><tr><th>Combination</th><th>Result</th><th>Key exchange</th><th>Time</th><th>Detail</th></tr></thead><tbody id="ctab"></tbody></table>
+</div>
+
+<h2>Your browser → server</h2>
+<div class="row"><button onclick="browserTests()">Test from this browser</button>
+<span class="note">The browser negotiates on its own. The server reports what it saw. Accept the local certificate on <a href="https://localhost:8444/" target="_blank" style="color:var(--pq)">:8444</a> once to test classical.</span></div>
+<table style="margin-top:10px"><thead><tr><th>Test</th><th>Result</th><th>Key exchange</th><th>Protocol</th><th>Detail</th></tr></thead><tbody id="btab"></tbody></table>
+
+<h2>Server-side matrix (forced client groups)</h2>
+<div class="row"><button onclick="runAll()">Run all</button><button class="sec" onclick="load()">Reset</button></div>
+<table style="margin-top:10px"><thead><tr><th>Case</th><th>Result</th><th>Key exchange</th><th>Time</th><th>Detail</th></tr></thead><tbody id="tab"></tbody></table>
+<div class="note">Rows for :8088/:8444 need the server started with <code>--demo-insecure</code>. "Must refuse" rows pass when the handshake is rejected.</div>
+</main>
+<script>
+const kxTag = g => !g||g==='-' ? '<span class="tag pend">-</span>' : g==='none' ? '<span class="tag none">none</span>' : /MLKEM/i.test(g) ? '<span class="tag pqt">'+g+'</span>' : '<span class="tag cl">'+g+'</span>';
+const res = (p,txt) => '<span class="tag '+(p===null?'pend':p?'pass':'fail')+'">'+(txt||(p===null?'…':p?'PASS':'FAIL'))+'</span>';
+const esc = s => String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let cases=[];
+async function load(){
+  cases = await (await fetch('/api/cases')).json();
+  document.getElementById('tab').innerHTML = cases.map(c=>'<tr id="r-'+c.id+'"><td>'+esc(c.label)+'</td><td>'+res(null,'idle')+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td></tr>').join('');
+  document.getElementById('score').textContent='not run';
+  const me = await (await fetch('/')).json();
+  document.getElementById('me').innerHTML = kxTag(me.key_exchange)+' <span style="font-size:13px;color:var(--mut)">'+me.protocol+'</span>';
+}
+async function runOne(c){
+  const tr=document.getElementById('r-'+c.id); tr.children[1].innerHTML=res(null,'running');
+  const r = await (await fetch('/api/run/'+c.id)).json();
+  tr.children[1].innerHTML=res(r.pass, r.pass ? (c.expect_ok?'PASS':'PASS · refused') : 'FAIL');
+  tr.children[2].innerHTML=kxTag(r.ok?r.group:'-'); tr.children[3].textContent=r.ms+' ms'; tr.children[4].textContent=r.detail;
+  return r.pass;
+}
+async function runAll(){ let n=0; for(const c of cases){ if(await runOne(c)) n++; document.getElementById('score').textContent=n+' / '+cases.length+' pass'; } }
+function brow(id,label){ return '<tr id="b-'+id+'"><td>'+label+'</td><td>'+res(null)+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td></tr>'; }
+function bset(id,pass,kx,proto,det){ const t=document.getElementById('b-'+id).children; t[1].innerHTML=res(pass); t[2].innerHTML=kxTag(kx); t[3].textContent=proto||''; t[4].textContent=det||''; }
+async function browserTests(){
+  const T=[['pq','HTTPS :8443 (fetch)'],['pqws','WSS :8443'],['cl','HTTPS :8444 classical (fetch)'],['plain','Plain http :8088 (fetch)']];
+  document.getElementById('btab').innerHTML=T.map(t=>brow(...t)).join('');
+  try{ const r=await (await fetch('https://localhost:8443/?t='+Date.now(),{cache:'no-store'})).json(); bset('pq',/MLKEM/.test(r.key_exchange),r.key_exchange,r.protocol, /MLKEM/.test(r.key_exchange)?'your browser negotiated post-quantum':'your browser did not offer ML-KEM'); }catch(e){ bset('pq',false,'-','',e.message); }
+  await new Promise(done=>{ try{ const w=new WebSocket('wss://localhost:8443/ws'); let first=null;
+      w.onmessage=e=>{ if(!first){ first=e.data; w.send('ping from browser'); } else { const kx=(first.match(/key_exchange=(\S+)/)||[])[1]; bset('pqws',/MLKEM/.test(kx),kx,'WebSocket',e.data); w.close(); done(); } };
+      w.onerror=()=>{ bset('pqws',false,'-','','websocket error'); done(); }; setTimeout(done,4000);
+    }catch(e){ bset('pqws',false,'-','',e.message); done(); } });
+  try{ const r=await (await fetch('https://localhost:8444/?t='+Date.now(),{cache:'no-store'})).json(); bset('cl',true,r.key_exchange,r.protocol,'classical-only port (demo)'); }catch(e){ bset('cl',false,'-','','not reachable: start with --demo-insecure and accept the cert on :8444'); }
+  try{ await fetch('http://localhost:8088/'); bset('plain',false,'none','','plaintext reachable from an https page'); }catch(e){ bset('plain',true,'none','','blocked by the browser (mixed content), expected. See the server-side matrix'); }
+}
+async function custom(){
+  const v=id=>document.getElementById(id).value;
+  const proto=v('c-proto'), port=v('c-portx')||v('c-port'), kx=v('c-kx'), path=v('c-path')||'/', msg=v('c-msg');
+  const label=proto+'://localhost:'+port+path+'  ['+(proto==='http'||proto==='ws'?'no TLS':kx)+']';
+  const tr=document.createElement('tr'); tr.innerHTML='<td>'+esc(label)+'</td><td>'+res(null,'running')+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td>';
+  document.getElementById('ctab').prepend(tr);
+  const q=new URLSearchParams({proto,port,kx,path,msg});
+  const r=await (await fetch('/api/custom?'+q)).json();
+  tr.children[1].innerHTML=res(r.ok, r.ok?'CONNECTED':'REFUSED / FAILED');
+  tr.children[2].innerHTML=kxTag(r.ok?r.group:'-'); tr.children[3].textContent=r.ms+' ms'; tr.children[4].textContent=r.detail;
+}
+document.addEventListener('change',e=>{ if(e.target.id==='c-proto'){ const p=e.target.value; document.getElementById('c-path').value=(p==='ws'||p==='wss')?'/ws':'/';
+  if(p==='http'||p==='ws') document.getElementById('c-port').value='8088'; else if(document.getElementById('c-port').value==='8088') document.getElementById('c-port').value='8443'; }});
+load();
+</script></body></html>

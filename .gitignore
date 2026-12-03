@@ -1,0 +1,16 @@
+# build output
+mvp/target/
+**/node_modules/
+**/bin/
+**/obj/
+**/__pycache__/
+*.class
+# local certificates and keys: never commit
+mvp/certs/
+*.pem
+*.key
+*.p12
+.env*
+.DS_Store
+# private, never published
+private/

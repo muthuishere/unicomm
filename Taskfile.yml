@@ -1,0 +1,17 @@
+version: "3"
+# task check: build + full local test suite. Needs cargo, go, python3, node 24, dotnet 10, java 22+.
+tasks:
+  build:
+    dir: mvp
+    cmds: [cargo build --release]
+  check:
+    deps: [build]
+    dir: mvp
+    cmds:
+      - pkill -f 'target/release/pq-mvp' || true
+      - sh -c './target/release/pq-mvp --demo-insecure --profile cnsa2 > /tmp/pq-mvp-check.log 2>&1 & echo $! > /tmp/pq-mvp-check.pid'
+      - sleep 2
+      - ./target/release/client
+      - ./bindings/test-all.sh
+      - sh -c './target/release/unicomm cbom --scan localhost:8443 >/dev/null; test $? -le 4'
+      - sh -c 'kill $(cat /tmp/pq-mvp-check.pid)'
