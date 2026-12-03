@@ -1,10 +1,10 @@
-// unicomm-certs: make UniComm's local certificates work in your browser and on your machine.
+// unicerts: the certificate CLI (separate from the unicomm Rust library). Makes UniComm's local certificates work in your browser and on your machine.
 //
-//	unicomm-certs install [CA.pem]             trust a CA (default: mvp/certs/ca.pem, the demo server's CA)
-//	unicomm-certs remove  [CA.pem]             untrust it (matched by fingerprint; nothing else is touched)
-//	unicomm-certs status  [CA.pem]             is it trusted?
-//	unicomm-certs add <name|ip>... [--out DIR] [--days N]   issue a P-384 cert from the unicomm CA ($UNICOMM_HOME or ~/.unicomm), trusting it if needed
-//	unicomm-certs list                         certificates issued into $UNICOMM_HOME/certs
+//	unicerts install [CA.pem]             trust a CA (default: mvp/certs/ca.pem, the demo server's CA)
+//	unicerts remove  [CA.pem]             untrust it (matched by fingerprint; nothing else is touched)
+//	unicerts status  [CA.pem]             is it trusted?
+//	unicerts add <name|ip>... [--out DIR] [--days N]   issue a P-384 cert from the unicomm CA ($UNICOMM_HOME or ~/.unicomm), trusting it if needed
+//	unicerts list                         certificates issued into $UNICOMM_HOME/certs
 //
 // install/remove use the OS store: macOS System keychain, Linux anchors (Debian/Ubuntu, Fedora/RHEL), Windows Root,
 // plus NSS (Chrome on Linux, Firefox profiles) when certutil is installed. They need sudo / an admin prompt.
@@ -66,7 +66,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`unicomm-certs: local certificates that your browser and machine trust
+	fmt.Print(`unicerts: local certificates that your browser and machine trust
 
   install [CA.pem]                       trust a CA (default: mvp/certs/ca.pem)
   remove  [CA.pem]                       untrust it (matched by fingerprint)
@@ -237,7 +237,7 @@ func status(path string) error {
 		fmt.Printf("trusted: %s (%s)\n", c.Subject.CommonName, path)
 		return nil
 	}
-	fmt.Printf("NOT trusted: %s (%s)  -> unicomm-certs install\n", c.Subject.CommonName, path)
+	fmt.Printf("NOT trusted: %s (%s)  -> unicerts install\n", c.Subject.CommonName, path)
 	os.Exit(1)
 	return nil
 }
@@ -360,7 +360,7 @@ func add(args []string) error {
 		}
 	}
 	if len(names) == 0 {
-		return errors.New("usage: unicomm-certs add <name|ip>... [--out DIR] [--days N]")
+		return errors.New("usage: unicerts add <name|ip>... [--out DIR] [--days N]")
 	}
 	if days < 1 || days > 397 {
 		return errors.New("--days must be 1..397 (browsers reject longer leaf lifetimes)")
@@ -430,7 +430,7 @@ func list() error {
 		fmt.Printf("%-28s %-7s until %s  %s\n", e.Name(), state, c.NotAfter.Format("2006-01-02"), strings.Join(sans, " "))
 	}
 	if n == 0 {
-		fmt.Println("no certificates yet (unicomm-certs add <name>)")
+		fmt.Println("no certificates yet (unicerts add <name>)")
 	}
 	return nil
 }
