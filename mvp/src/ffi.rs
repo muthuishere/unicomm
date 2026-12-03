@@ -3,7 +3,8 @@
 //! Rules: UTF-8 C strings in; strings returned by the library are freed with uni_string_free.
 //! No panics cross the boundary. All calls are blocking; call from a worker thread if needed.
 //! ABI v2 adds uni_request_json and uni_version_json (JSON in, JSON out). v1 functions keep working.
-//! Post-quantum is mandatory: profiles are "default" (X25519MLKEM768) and "cnsa2" (MLKEM1024). There is no classical mode.
+//! TLS policy is configurable per request: "hybrid" (default), "pq-required", "cnsa2", "classical" (see lib.rs Policy).
+//! Every result reports key_exchange and post_quantum; PQ_REQUIRED is returned only when the policy demands PQ.
 use crate::*;
 use bytes::Buf;
 use rustls::pki_types::ServerName;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const ABI_VERSION: i32 = 2;
-pub const LIB_VERSION: &str = "0.2.0";
+pub const LIB_VERSION: &str = "0.3.0";
 
 fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -44,19 +45,21 @@ pub extern "C" fn uni_string_free(p: *mut c_char) {
     if !p.is_null() { unsafe { drop(CString::from_raw(p)); } }
 }
 
-/// JSON describing this library: {"abi":2,"version":"0.2.0","profiles":["default","cnsa2"],"key_exchange":{...}}.
+/// JSON describing this library: {"abi":2,"version":"0.3.0","policies":[...],"default_policy":"hybrid","key_exchange":{...}}.
 /// Free with uni_string_free.
 #[unsafe(no_mangle)]
 pub extern "C" fn uni_version_json() -> *mut c_char {
-    let kx: serde_json::Map<String, serde_json::Value> = Profile::ALL.iter().map(|p| (p.name().to_string(), p.group().into())).collect();
+    let kx: serde_json::Map<String, serde_json::Value> = Policy::ALL.iter().map(|p| (p.name().to_string(), p.group().into())).collect();
+    let names: Vec<_> = Policy::ALL.iter().map(|p| p.name()).collect();
     to_c(&serde_json::json!({
         "abi": ABI_VERSION, "version": LIB_VERSION,
-        "profiles": Profile::ALL.iter().map(|p| p.name()).collect::<Vec<_>>(),
+        "policies": names, "default_policy": Policy::DEFAULT.name(),
+        "profiles": names, // back-compat key
         "key_exchange": kx,
     }))
 }
 
-/// Starts the PQ server in the background (https+wss :8443, h3 udp/8443).
+/// Starts the server in the background (:8443 hybrid and :8446 pq-required, each https+wss+h3).
 /// cert_dir: folder with cert.pem/key.pem/ca.pem (created if empty). demo_insecure != 0 adds :8088 plain and :8444 classical.
 /// Returns 0 when started, 1 if already started, -1 on bad input.
 #[unsafe(no_mangle)]
@@ -74,26 +77,27 @@ pub extern "C" fn uni_server_start(cert_dir: *const c_char, demo_insecure: i32) 
     }).unwrap_or(-1)
 }
 
-/// v1: one HTTPS (http3 == 0) or HTTP/3 (http3 != 0) GET with the default profile.
-/// mode: must be 0 (post-quantum X25519MLKEM768 only). PQ is mandatory: any other mode is refused.
+/// v1: one HTTPS (http3 == 0) or HTTP/3 (http3 != 0) GET.
+/// mode: 0 = pq-required, 1 = hybrid, 2 = classical. Anything else is BAD_INPUT.
 /// ca_path: optional extra trusted CA (PEM); OS roots are always trusted.
 /// *out receives JSON: {"ok","status","protocol","key_exchange","post_quantum","body"|"error"}. Free it with uni_string_free.
 /// Returns 0 on success, non-zero on failure (out still holds a JSON error).
 #[unsafe(no_mangle)]
 pub extern "C" fn uni_request(url: *const c_char, mode: i32, http3: i32, ca_path: *const c_char, out: *mut *mut c_char) -> i32 {
     let (url, ca) = unsafe { (cstr(url), cstr(ca_path)) };
-    if mode != 0 {
-        out_json(out, serde_json::json!({"ok": false, "error_code": "BAD_INPUT", "error": "post-quantum is mandatory: only mode 0 (X25519MLKEM768) is supported", "hint": "pass mode 0, or use uni_request_json with profile \"default\" or \"cnsa2\""}));
+    let policy = match mode { 0 => Policy::PqRequired, 1 => Policy::Hybrid, 2 => Policy::Classical, _ => {
+        out_json(out, serde_json::json!({"ok": false, "error_code": "BAD_INPUT", "error": format!("unknown mode {mode}"), "hint": "mode 0 = pq-required, 1 = hybrid, 2 = classical; for cnsa2 use uni_request_json with \"policy\": \"cnsa2\""}));
         return 1;
-    }
-    let opts = serde_json::json!({"url": url, "http3": http3 != 0, "ca_path": ca});
+    } };
+    let opts = serde_json::json!({"url": url, "http3": http3 != 0, "ca_path": ca, "policy": policy.name()});
     run_json(&opts.to_string(), out)
 }
 
 /// v2: one request, JSON in, JSON out.
 /// opts_json: {"url":str (required, https only), "method":"GET", "headers":{k:v}, "body":str, "http3":bool,
-///             "ca_path":str|null, "profile":"default"|"cnsa2", "timeout_ms":int}
-/// *out_json: {"ok":true,"status","protocol","key_exchange","cipher","post_quantum":true,"profile","headers","body"}
+///             "ca_path":str|null, "policy":"hybrid"|"pq-required"|"cnsa2"|"classical" (default hybrid),
+///             "require_pq":bool (sugar for pq-required), "profile":"default"|"cnsa2" (back-compat alias), "timeout_ms":int}
+/// *out_json: {"ok":true,"status","protocol","key_exchange","cipher","post_quantum":bool,"policy","profile","headers","body"}
 ///         or {"ok":false,"error_code":"PQ_REQUIRED"|"TLS_HANDSHAKE"|"CERT_UNTRUSTED"|"TIMEOUT"|"BAD_INPUT"|"CONNECT"|"HTTP","error","hint"}.
 /// Free *out_json with uni_string_free. Returns 0 on success, 1 on a request error, 2 on an internal error.
 #[unsafe(no_mangle)]
@@ -123,9 +127,9 @@ impl std::fmt::Display for UniErr { fn fmt(&self, f: &mut std::fmt::Formatter) -
 impl std::error::Error for UniErr {}
 
 /// Parsed request options.
-pub struct Req { pub url: String, uri: http::Uri, method: http::Method, headers: Vec<(String, String)>, body: String, h3: bool, ca: Option<String>, profile: Profile, timeout: Duration }
+pub struct Req { pub url: String, uri: http::Uri, method: http::Method, headers: Vec<(String, String)>, body: String, h3: bool, ca: Option<String>, profile: Policy, timeout: Duration }
 
-const KNOWN: &[&str] = &["url", "method", "headers", "body", "http3", "ca_path", "profile", "timeout_ms"];
+const KNOWN: &[&str] = &["url", "method", "headers", "body", "http3", "ca_path", "policy", "profile", "require_pq", "timeout_ms"];
 
 pub fn parse_opts(json: &str) -> Result<Req, UniErr> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| UniErr::bad(format!("options are not valid JSON: {e}"), "pass a JSON object such as {\"url\":\"https://localhost:8443/\"}"))?;
@@ -140,7 +144,7 @@ pub fn parse_opts(json: &str) -> Result<Req, UniErr> {
     let url = s("url")?.filter(|u| !u.is_empty()).ok_or_else(|| UniErr::bad("\"url\" is required", "e.g. {\"url\":\"https://localhost:8443/\"}"))?;
     let uri: http::Uri = url.parse().map_err(|e| UniErr::bad(format!("bad url {url:?}: {e}"), "use an absolute https:// URL"))?;
     if uri.scheme_str() != Some("https") {
-        return Err(UniErr::bad(format!("only https:// URLs are allowed (got {:?})", uri.scheme_str().unwrap_or("none")), "post-quantum TLS is mandatory: plaintext http:// is never sent; use https://"));
+        return Err(UniErr::bad(format!("only https:// URLs are allowed (got {:?})", uri.scheme_str().unwrap_or("none")), "this client speaks TLS only (plaintext http:// is out of scope); use https://"));
     }
     if uri.host().is_none() { return Err(UniErr::bad("url has no host", "use https://host[:port]/path")); }
     let method_s = s("method")?.unwrap_or("GET".into()).to_ascii_uppercase();
@@ -159,10 +163,23 @@ pub fn parse_opts(json: &str) -> Result<Req, UniErr> {
     let h3 = match o.get("http3") { None | Some(serde_json::Value::Null) => false, Some(serde_json::Value::Bool(b)) => *b, Some(_) => return Err(UniErr::bad("\"http3\" must be true or false", "")) };
     let ca = s("ca_path")?.filter(|p| !p.is_empty());
     if let Some(p) = &ca { if !std::path::Path::new(p).is_file() { return Err(UniErr::bad(format!("ca_path {p:?} does not exist"), "point ca_path at a PEM CA file, e.g. mvp/certs/ca.pem, or omit it to use the OS trust store")); } }
-    let pname = s("profile")?.unwrap_or("default".into());
-    let profile = Profile::parse(&pname).ok_or_else(|| UniErr::bad(format!("unknown profile {pname:?}"), "valid profiles: default (X25519MLKEM768), cnsa2 (MLKEM1024). Post-quantum is mandatory: there is no classical profile"))?;
-    if h3 && profile == Profile::Cnsa2 {
-        return Err(UniErr::bad("HTTP/3 is not available with profile cnsa2", "rustls QUIC requires TLS13_AES_128_GCM_SHA256 to be negotiable, which CNSA 2.0 (AES-256 only) forbids: use \"http3\": false (HTTPS over TCP) with cnsa2, or profile \"default\" for HTTP/3"));
+    let valid = "valid policies: hybrid (default), pq-required, cnsa2, classical";
+    let parse_p = |k: &str| -> Result<Option<Policy>, UniErr> {
+        s(k)?.map(|n| Policy::parse(&n).ok_or_else(|| UniErr::bad(format!("unknown {k} {n:?}"), valid))).transpose()
+    };
+    let (pol, prof) = (parse_p("policy")?, parse_p("profile")?);
+    if let (Some(a), Some(b)) = (pol, prof) { if a != b { return Err(UniErr::bad(format!("\"policy\" {:?} conflicts with \"profile\" {:?}", a.name(), b.name()), "pass only \"policy\"")); } }
+    let require_pq = match o.get("require_pq") { None | Some(serde_json::Value::Null) => false, Some(serde_json::Value::Bool(b)) => *b, Some(_) => return Err(UniErr::bad("\"require_pq\" must be true or false", "")) };
+    let mut profile = pol.or(prof).unwrap_or(Policy::DEFAULT);
+    if require_pq {
+        match profile {
+            Policy::Hybrid | Policy::PqRequired => profile = Policy::PqRequired,
+            Policy::Cnsa2 => {}
+            Policy::Classical => return Err(UniErr::bad("\"require_pq\": true conflicts with policy \"classical\"", "drop require_pq, or use policy \"pq-required\"")),
+        }
+    }
+    if h3 && profile == Policy::Cnsa2 {
+        return Err(UniErr::bad("HTTP/3 is not available with policy cnsa2", "rustls QUIC requires TLS13_AES_128_GCM_SHA256 to be negotiable, which CNSA 2.0 (AES-256 only) forbids: use \"http3\": false (HTTPS over TCP) with cnsa2, or policy \"pq-required\" / \"hybrid\" for HTTP/3"));
     }
     let timeout_ms = match o.get("timeout_ms") {
         None | Some(serde_json::Value::Null) => 10_000,
@@ -184,13 +201,21 @@ fn request_json(opts: &str) -> Result<serde_json::Value, UniErr> {
 }
 
 /// Maps a rustls error to a stable error code.
-fn tls_err(e: &rustls::Error, p: Profile) -> UniErr {
+fn tls_err(e: &rustls::Error, p: Policy) -> UniErr {
     use rustls::{AlertDescription as A, CertificateError as C, Error as E};
-    let need = match p { Profile::Default => "TLS 1.3 + X25519MLKEM768", Profile::Cnsa2 => "TLS 1.3 + MLKEM1024 + AES-256-GCM + ML-DSA-87/P-384 certificate (CNSA 2.0)" };
+    let need = match p {
+        Policy::PqRequired => "TLS 1.3 + X25519MLKEM768",
+        Policy::Cnsa2 => "TLS 1.3 + MLKEM1024 + AES-256-GCM + ML-DSA-87/P-384 certificate (CNSA 2.0)",
+        Policy::Hybrid => "TLS 1.2/1.3 with X25519MLKEM768, X25519, secp256r1 or secp384r1",
+        Policy::Classical => "TLS 1.2/1.3 with X25519, secp256r1 or secp384r1",
+    };
     match e {
+        E::AlertReceived(A::HandshakeFailure | A::InsufficientSecurity | A::ProtocolVersion) | E::PeerIncompatible(_) if p.requires_pq() =>
+            UniErr::new("PQ_REQUIRED", format!("the server refused the handshake: it does not support policy {} ({need}); detail: {e}", p.name()),
+                format!("policy {} fails closed on servers without {need}. Enable it on the server, or use policy \"hybrid\" to allow classical fallback{}", p.name(), if p == Policy::Cnsa2 { " (or \"pq-required\" if the server only offers X25519MLKEM768)" } else { "" })),
         E::AlertReceived(A::HandshakeFailure | A::InsufficientSecurity | A::ProtocolVersion) | E::PeerIncompatible(_) =>
-            UniErr::new("PQ_REQUIRED", format!("the server refused the handshake: it does not support profile {} ({need}); detail: {e}", p.name()),
-                format!("post-quantum is mandatory, classical servers are refused by design. Enable {need} on the server{}", if p == Profile::Cnsa2 { ", or use profile \"default\" if the server only offers X25519MLKEM768" } else { "" })),
+            UniErr::new("TLS_HANDSHAKE", format!("the server refused the handshake: no common parameters with policy {} ({need}); detail: {e}", p.name()),
+                if p == Policy::Classical { "the server may require post-quantum key exchange: use policy \"hybrid\" or \"pq-required\"" } else { "the server accepts none of the offered groups/versions: run 'unicomm cbom --scan host:port' to see what it supports" }),
         E::InvalidCertificate(c) => {
             let hint = match c {
                 C::UnknownIssuer | C::BadSignature => "the server's CA is not trusted: run 'unicomm trust install' or pass ca_path (e.g. mvp/certs/ca.pem)",
@@ -205,7 +230,7 @@ fn tls_err(e: &rustls::Error, p: Profile) -> UniErr {
     }
 }
 
-fn quic_err(e: &quinn::ConnectionError, p: Profile) -> UniErr {
+fn quic_err(e: &quinn::ConnectionError, p: Policy) -> UniErr {
     use quinn::ConnectionError as Q;
     let code = match e { Q::TransportError(t) => Some(t.code), Q::ConnectionClosed(c) => Some(c.error_code), _ => None };
     let text = format!("{e}");
@@ -216,7 +241,7 @@ fn quic_err(e: &quinn::ConnectionError, p: Profile) -> UniErr {
         let mut u = tls_err(&rustls::Error::InvalidCertificate(r), p); u.msg = format!("server certificate rejected: {text}"); return u;
     }
     if text.contains("peer is incompatible") || code == Some(quinn::TransportErrorCode::crypto(40)) || code == Some(quinn::TransportErrorCode::crypto(71)) || code == Some(quinn::TransportErrorCode::crypto(70)) {
-        let mut u = tls_err(&rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure), p); u.msg = format!("the server refused the QUIC/TLS handshake: it does not support profile {}; detail: {text}", p.name()); return u;
+        let mut u = tls_err(&rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure), p); u.msg = format!("the server refused the QUIC/TLS handshake: it does not support policy {}; detail: {text}", p.name()); return u;
     }
     match e {
         Q::TimedOut => UniErr::new("TIMEOUT", format!("QUIC handshake timed out: {text}"), "nothing answered on udp: is HTTP/3 enabled on that port? try \"http3\": false"),
@@ -231,7 +256,7 @@ fn connect_err(host: &str, port: u16, e: impl std::fmt::Display, udp: bool) -> U
 }
 
 fn http_err(e: impl std::fmt::Display) -> UniErr {
-    UniErr::new("HTTP", format!("HTTP exchange failed after the post-quantum TLS handshake: {e}"), "the TLS handshake succeeded; the server sent an invalid or incomplete HTTP response")
+    UniErr::new("HTTP", format!("HTTP exchange failed after the TLS handshake: {e}"), "the TLS handshake succeeded; the server sent an invalid or incomplete HTTP response")
 }
 
 fn header_map(h: &http::HeaderMap) -> serde_json::Map<String, serde_json::Value> {
@@ -262,7 +287,7 @@ async fn request(r: &Req) -> Result<serde_json::Value, UniErr> {
     let path = r.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/").to_string();
     let ok = |status: u16, proto: &str, group: String, cipher: String, headers: serde_json::Map<String, serde_json::Value>, body: &[u8]| serde_json::json!({
         "ok": true, "status": status, "protocol": proto, "key_exchange": group, "cipher": cipher, "post_quantum": is_pq(&group),
-        "profile": p.name(), "headers": headers, "body": String::from_utf8_lossy(body)});
+        "policy": p.name(), "profile": p.name(), "headers": headers, "body": String::from_utf8_lossy(body)});
     let cfg_err = |e: anyhow::Error| UniErr::bad(format!("{e:#}"), "check ca_path points at a readable PEM CA file");
     if r.h3 {
         let qc = quic_client(client_tls(kx, r.ca.as_deref(), true, &[b"h3"]).map_err(cfg_err)?).map_err(|e| UniErr::new("TLS_HANDSHAKE", format!("{e:#}"), ""))?;
@@ -271,6 +296,8 @@ async fn request(r: &Req) -> Result<serde_json::Value, UniErr> {
         let mut ep = quinn::Endpoint::client(if addr.is_ipv6() { "[::]:0".parse().unwrap() } else { "0.0.0.0:0".parse().unwrap() }).map_err(|e| connect_err(&host, port, e, true))?;
         ep.set_default_client_config(qc);
         let conn = ep.connect(addr, &host).map_err(|e| UniErr::bad(format!("cannot start QUIC connection: {e}"), "check the URL host"))?.await.map_err(|e| quic_err(&e, p))?;
+        let qgroup = quic_conn_group(&conn, kx);
+        if p.requires_pq() && !is_pq(&qgroup) { return Err(UniErr::new("PQ_REQUIRED", format!("negotiated {qgroup}, which is not post-quantum (policy {})", p.name()), "the server must offer the policy's ML-KEM group")); }
         let (mut driver, mut send) = h3::client::new(h3_quinn::Connection::new(conn)).await.map_err(http_err)?;
         tokio::spawn(async move { let _ = futures_util::future::poll_fn(|cx| driver.poll_close(cx)).await; });
         let mut b = http::Request::builder().method(r.method.clone()).uri(&r.url);
@@ -282,7 +309,7 @@ async fn request(r: &Req) -> Result<serde_json::Value, UniErr> {
         let resp = req.recv_response().await.map_err(http_err)?;
         let mut body = Vec::new();
         while let Some(mut c) = req.recv_data().await.map_err(http_err)? { while c.has_remaining() { let ch = c.chunk().to_vec(); c.advance(ch.len()); body.extend(ch); } }
-        return Ok(ok(resp.status().as_u16(), "HTTP/3", quic_group(kx), quic_cipher(kx), header_map(resp.headers()), &body));
+        return Ok(ok(resp.status().as_u16(), "HTTP/3", qgroup, quic_cipher(kx), header_map(resp.headers()), &body));
     }
     let name = ServerName::try_from(host.clone()).map_err(|_| UniErr::bad(format!("{host:?} is not a valid TLS server name"), "use a DNS name or IP address"))?;
     let cfg = client_tls(kx, r.ca.as_deref(), true, &[b"http/1.1"]).map_err(cfg_err)?;
@@ -296,7 +323,7 @@ async fn request(r: &Req) -> Result<serde_json::Value, UniErr> {
     let conn = s.get_ref().1;
     let group = conn.negotiated_key_exchange_group().map(|g| format!("{:?}", g.name())).unwrap_or("none".into());
     let cipher = conn.negotiated_cipher_suite().map(|c| format!("{:?}", c.suite())).unwrap_or("none".into());
-    if !is_pq(&group) { return Err(UniErr::new("PQ_REQUIRED", format!("negotiated {group}, which is not post-quantum"), "the server must offer the profile's ML-KEM group")); }
+    if p.requires_pq() && !is_pq(&group) { return Err(UniErr::new("PQ_REQUIRED", format!("negotiated {group}, which is not post-quantum (policy {})", p.name()), "the server must offer the policy's ML-KEM group")); }
     let host_hdr = if port == 443 { r.uri.host().unwrap_or(&host).to_string() } else { format!("{}:{port}", r.uri.host().unwrap_or(&host)) };
     let mut req = format!("{} {path} HTTP/1.1\r\nHost: {host_hdr}\r\n", r.method);
     if !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) { req.push_str(&format!("User-Agent: unicomm/{LIB_VERSION}\r\n")); }

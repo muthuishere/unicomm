@@ -1,6 +1,6 @@
 ---
 name: unicomm
-description: Create and manage TLS certificates with mandatory post-quantum TLS for UniComm on any OS — local CA, crypto inventory (CBOM), ML-DSA-87 release signing, certs for localhost or any internal domain, trust install/uninstall (macOS/Windows/Linux/NSS), encrypted bundles to a folder or S3, PQ test server and client. Trigger: set up local https, trust the dev CA, issue a cert for <domain>, move certs to a server, test post-quantum TLS, why is my cert untrusted.
+description: Create and manage TLS certificates with configurable post-quantum TLS (hybrid default) for UniComm on any OS — local CA, crypto inventory (CBOM), ML-DSA-87 release signing, certs for localhost or any internal domain, trust install/uninstall (macOS/Windows/Linux/NSS), encrypted bundles to a folder or S3, PQ test server and client. Trigger: set up local https, trust the dev CA, issue a cert for <domain>, move certs to a server, test post-quantum TLS, why is my cert untrusted.
 ---
 
 # unicomm: instructions for agents
@@ -25,9 +25,9 @@ Run `unicomm agent` to print this file. Run `unicomm <cmd> --help` for flags.
 1. **Never run `trust install` / `trust uninstall` without the user's explicit OK.** They change the OS trust store and need sudo/UAC. Run `unicomm --dry-run trust install` first and show the commands.
 2. **Never print, cat, or upload `ca-key.pem` or `key.pem`.** Pass them by path. Don't add `--include-ca-key` unless the user asks for a shared team CA.
 3. **Bundles that leave the machine must use `--encrypt`.** Get `UNICOMM_BUNDLE_PASSPHRASE` from the user's secret store (e.g. `sec run UNICOMM_BUNDLE_PASSPHRASE -- unicomm bundle export …`), never inline it in a command you show, and never write it to a file.
-4. Post-quantum is mandatory everywhere (ADR-0014): there is no prefer and no off, and a classical peer is refused with `PQ_REQUIRED`. Report it and point the peer at a PQ-capable stack (OpenSSL 3.5+, Go 1.24+, current browsers). Never try to disable PQ. `pqcurl --prefer/--classical` were removed.
-5. Classical/plain endpoints (`pq-mvp --demo-insecure`) are for comparison only. Never deploy them.
-6. Compliance: default = X25519MLKEM768 (RFC 10024; NIST IR 8547 / EO 14412 / NSA advisory PP-26-4956 OK). For US national security systems, CNSA 2.0 requires ML-KEM-1024 only, AES-256 and ML-DSA-87 (profile `cnsa2`, ADR-0016; it does not work with browsers). Say so if the user mentions DoD/NSS. Certificates should be P-384 (ADR-0015). The pq-mvp server and `unicomm ca init` / `cert issue` / `ca rotate` all issue P-384. Report the HIGH/MEDIUM findings from `cbom` for reissue.
+4. TLS policy is configurable per client, listener and request: `hybrid` (DEFAULT: X25519MLKEM768 first, classical fallback, result always reports `post_quantum`), `pq-required` (X25519MLKEM768 only; classical peers fail closed with `PQ_REQUIRED`), `cnsa2` (MLKEM1024 + AES-256 + ML-DSA-87/P-384, TCP only), `classical` (explicit opt-in for legacy interop/benchmarks). When `post_quantum` is false under hybrid, report it and point the peer at a PQ-capable stack (OpenSSL 3.5+, Go 1.24+, current browsers). Use `pq-required` where policy forbids downgrade (NSA PP-26-4956).
+5. The classical :8444 and plaintext :8088 listeners (`pq-mvp --demo-insecure`) are for comparison only. Never deploy them.
+6. Compliance: default = X25519MLKEM768 (RFC 10024; NIST IR 8547 / EO 14412 / NSA advisory PP-26-4956 OK). For US national security systems, CNSA 2.0 requires ML-KEM-1024 only, AES-256 and ML-DSA-87 (policy `cnsa2`, ADR-0016; it does not work with browsers). Say so if the user mentions DoD/NSS. Certificates should be P-384 (ADR-0015). The pq-mvp server and `unicomm ca init` / `cert issue` / `ca rotate` all issue P-384. Report the HIGH/MEDIUM findings from `cbom` for reissue.
 7. Never print or upload `$UNICOMM_HOME/signing/mldsa87.key`.
 
 ## Commands
@@ -46,8 +46,8 @@ unicomm sign keygen|pubkey|sign FILE|verify FILE          ML-DSA-87 detached sig
 unicomm agent                       print these instructions
 pq-mvp --profile cnsa2              adds the CNSA 2.0 listener on :8445 (MLKEM1024, AES-256-GCM-SHA384, ML-DSA-87 leaf); metrics at https://localhost:8443/metrics
 (other new flags: see `unicomm --help`, `pqcurl --help`; pq-mvp has no --help, it starts the server)
-pqcurl [--http3] [--profile default|cnsa2] [-d MSG] [--cacert F] URL   prints key_exchange on stderr (see pqcurl --help)
-pq-mvp [--demo-insecure] [--profile cnsa2]   test server: https/wss/h3 on :8443 (PQ, require-only), UI at https://localhost:8443/ui
+pqcurl [--http3] [--policy hybrid|pq-required|cnsa2|classical] [--require-pq] [-d MSG] [--cacert F] URL   prints key_exchange + post_quantum on stderr; exit 0 ok, 1 refused/error, 2 usage, 3 PQ policy not met
+pq-mvp [--demo-insecure] [--profile cnsa2] [--policy NAME]   test server: :8443 hybrid (or --policy), :8446 pq-required (https/wss/h3), UI at https://localhost:8443/ui
 ```
 
 ## Verify your work
@@ -61,8 +61,8 @@ pq-mvp [--demo-insecure] [--profile cnsa2]   test server: https/wss/h3 on :8443 
 | browser "not private" | CA not trusted → user runs `unicomm trust install`, restarts browser |
 | ERR_INVALID_HTTP_RESPONSE | stale HTTP/3 alt-svc from an old run → chrome://net-internals/#sockets flush or restart Chrome |
 | `invalid peer certificate: BadSignature` | cert.pem and ca.pem from different CAs → reissue with `cert issue … --out` |
-| `PQ_REQUIRED` (bindings) / `HandshakeFailure` | peer has no ML-KEM group, or the profiles differ (default vs cnsa2) → upgrade the peer or use the same profile on both ends |
-| `NoKxGroupsInCommon` | the peer has no ML-KEM (expected on require-only listeners); use a PQ-capable client (pqcurl, OpenSSL ≥3.5, current browsers) |
+| `PQ_REQUIRED` (bindings) / `HandshakeFailure` | policy pq-required/cnsa2 and the peer has no matching ML-KEM group (or pq-required vs cnsa2 mismatch) → upgrade the peer, use the same policy on both ends, or `hybrid` if fallback is acceptable |
+| `NoKxGroupsInCommon` | the peer has no ML-KEM (expected on pq-required/cnsa2 listeners); use a PQ-capable client (pqcurl, OpenSSL ≥3.5, current browsers) |
 | macOS curl shows X25519 | system curl uses LibreSSL without ML-KEM; use pqcurl |
 | `wrong passphrase or corrupted bundle` | wrong UNICOMM_BUNDLE_PASSPHRASE |
 | Linux: trust install says unsupported distro | copy ca.pem into the distro's anchor dir manually and run its refresh command |

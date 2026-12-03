@@ -1,19 +1,24 @@
-# UniComm Phase 1 MVP: plain vs classical vs post-quantum (HTTP, HTTPS, WSS, HTTP/3)
+# UniComm MVP: configurable TLS policy (HTTP, HTTPS, WSS, HTTP/3)
 
-Rust: rustls 0.23 + aws-lc-rs, quinn + h3, axum. TLS 1.3 only. **Post-quantum is mandatory**: no prefer, no off.
+Rust: rustls 0.23 + aws-lc-rs, quinn + h3, axum. No custom crypto. **TLS policy is configurable** per client, per server
+listener and per request: `hybrid` (DEFAULT: X25519MLKEM768 first, classical fallback, result always reports post_quantum),
+`pq-required` (X25519MLKEM768 only, fail closed with PQ_REQUIRED), `cnsa2` (MLKEM1024 + AES-256 + ML-DSA-87/P-384, TCP only),
+`classical` (explicit opt-in for legacy interop and benchmarking).
 
 ## Server: `pq-mvp`
 | Port | Plain HTTP + ws | HTTPS h1/h2 + WSS | HTTP/3 (UDP) | Key exchange | Default? |
 |---|---|---|---|---|---|
-| **8443** | — | yes | yes | TCP and UDP: **X25519MLKEM768 only** (classical clients refused) | **always on** (cannot be turned off) |
-| 8444 | — | yes | yes | classical only (X25519 / P-256 / P-384) | only with `--demo-insecure` |
+| **8443** | — | yes | yes | policy **hybrid** (X25519MLKEM768 first, classical accepted and logged); `--policy NAME` overrides (cnsa2: no UDP) | **always on** |
+| 8446 | — | yes | yes | policy **pq-required**: X25519MLKEM768 only, classical clients refused | **always on** |
+| 8445 | — | yes | — | policy **cnsa2**: MLKEM1024, AES-256-GCM-SHA384, ML-DSA-87 leaf | only with `--profile cnsa2` |
+| 8444 | — | yes | yes | policy classical (X25519 / P-256 / P-384) | only with `--demo-insecure` |
 | 8088 | yes | — | — | none (plaintext) | only with `--demo-insecure` |
 
-Both TCP and UDP on :8443 are require-only. There is no flag to relax that. Ports 8088 and 8444 are for side-by-side comparison only. They break ADR-0010 (TLS everywhere) and ADR-0004 (PQ always on), so they never run by default.
+Every handshake is logged with its group and `post_quantum`, so classical clients on :8443 are visible. Ports 8088 and 8444 are for side-by-side comparison only and never run by default.
 
 ## UI: https://localhost:8443/ui
-- **Build your own combination:** choose protocol (https / wss / h3 / http / ws), port (8443 PQ / 8444 classical / 8088 plain / any), and client key exchange (require PQ, or prefer/classical as demo-only comparisons that a real UniComm client cannot select). The server runs that exact combination and shows the negotiated group, time and response.
-- **Server-side matrix:** the 10 standard cases, with a Run all button.
+- **Build your own combination:** choose protocol (https / wss / h3 / http / ws), port (8443 hybrid / 8446 pq-required / 8445 cnsa2 / 8444 classical / 8088 plain / any), and client policy (hybrid / pq-required / cnsa2 / classical). The server runs that exact combination and shows the negotiated group, time and response.
+- **Server-side matrix:** the 22 standard cases (`probe::CASES`), with a Run all button.
 - **Your browser → server:** what your own browser negotiates (Chrome/Edge/Firefox/Safari 26 show X25519MLKEM768).
 - **First time (once):** the server creates a local CA (`certs/ca.pem`, like mkcert) and a localhost cert signed by it. Trust the CA once with `./trust.sh` (it needs sudo and changes only your System keychain). Then quit and reopen the browser. Undo: `sudo security delete-certificate -c "UniComm PQ MVP Local CA" /Library/Keychains/System.keychain`.
 - If Chrome shows ERR_INVALID_HTTP_RESPONSE from an older run, clear its cached HTTP/3 hint at chrome://net-internals/#sockets → "Flush socket pools", or restart Chrome.
@@ -38,28 +43,30 @@ unicomm doctor
 ```
 Home: `~/.unicomm` (or `$UNICOMM_HOME`). Local-CA certificates only work where the CA is trusted (dev, staging, internal mTLS). Public domains use Let's Encrypt.
 
-## Post-quantum is mandatory (MVP 0.2)
-- **Policy:** every listener, client, the C ABI and every binding require hybrid ML-KEM. Classical-only peers are refused, with no fallback and no switch (docs ADR-0014). This follows the NSA advisory PP-26-4956 (Dec 2026): "exclusively use the approved cryptography profile".
-- **Profiles:** `default` = X25519MLKEM768 only (RFC 10024). `cnsa2` = MLKEM1024 only, TLS_AES_256_GCM_SHA384, and ML-DSA-87 certificates where the stack allows (ADR-0016). It is for NSS and native/internal links; browsers can't do it. The bindings already accept `profile: "cnsa2"`. `pq-mvp --profile cnsa2` adds a cnsa2 listener on **:8445** (MLKEM1024, TLS13_AES_256_GCM_SHA384, an ML-DSA-87 leaf under the P-384 root).
+## TLS policy (MVP 0.3)
+- **Policy:** configurable on every listener, client, the C ABI and every binding; default `hybrid`. Use `pq-required` (or `cnsa2`) where downgrade is forbidden, e.g. NSA advisory PP-26-4956 (Dec 2026): "exclusively use the approved cryptography profile". `profile: "default"` is an alias of `hybrid`.
+- **Policies:** `hybrid` = X25519MLKEM768, X25519, secp256r1, secp384r1 (TLS 1.3, 1.2 allowed over TCP). `pq-required` = X25519MLKEM768 only (RFC 10024). `classical` = X25519, secp256r1, secp384r1. `cnsa2` = MLKEM1024 only, TLS_AES_256_GCM_SHA384, and ML-DSA-87 certificates where the stack allows (ADR-0016). It is for NSS and native/internal links; browsers can't do it. The bindings accept `policy: "cnsa2"`. `pq-mvp --profile cnsa2` adds a cnsa2 listener on **:8445** (MLKEM1024, TLS13_AES_256_GCM_SHA384, an ML-DSA-87 leaf under the P-384 root).
 - **Certificates:** ECDSA P-384/SHA-384 roots and leaves, with an ML-DSA path (ADR-0015). The pq-mvp server and `unicomm ca init` / `cert issue` / `ca rotate` all issue P-384. Run `unicomm cbom` to find older P-256 certificates and reissue them.
 - **Inventory (CBOM):** `unicomm cbom [--json] [--scan host:port …] [--dir DIR …]`. It covers local certificates plus live TLS endpoints, checked against CNSA 2.0. `--json` = CycloneDX 1.6. Exit 4 on any HIGH finding (ADR-0018).
 - **Release signing:** `unicomm sign keygen | pubkey | sign <file> | verify <file>`. These are ML-DSA-87 detached signatures written to `<file>.sig` (ADR-0019). Keys live in `$UNICOMM_HOME/signing` (0600). Never print the key.
-- **Live detection:** the server logs one JSON line per handshake and serves Prometheus metrics at `https://localhost:8443/metrics`: `unicomm_handshakes_total{group,cipher,proto}` and `unicomm_handshake_refused_total{reason}` (ADR-0018).
-- **Library, C ABI v2** (`include/unicomm.h`, ADR-0017; `uni_abi_version()` returns 2): `uni_request_json(opts_json, &out)` + `uni_version_json()`, with stable error codes (`PQ_REQUIRED`, `TLS_HANDSHAKE`, `CERT_UNTRUSTED`, `TIMEOUT`, `BAD_INPUT`, `CONNECT`, `HTTP`, `LIBRARY`), each with a hint. v1 `uni_request` stays and refuses any mode but 0.
-- **Bindings** (`bindings/{go,python,ts,csharp,java}`, `bindings/test-all.sh`): every language has the same shape. `Client()` defaults to the `default` profile, the OS trust store and mandatory PQ, and offers `request(url, options)`, `get`, `post` and `version()`. Errors carry the same codes. See `bindings/README.md`.
+- **Live detection:** the server logs one JSON line per handshake and serves Prometheus metrics at `https://localhost:8443/metrics`: `unicomm_handshakes_total{group,cipher,proto,policy,pq}` and `unicomm_handshake_refused_total{reason,policy}` (ADR-0018).
+- **Library, C ABI v2** (`include/unicomm.h`, ADR-0017; `uni_abi_version()` returns 2): `uni_request_json(opts_json, &out)` + `uni_version_json()`, with stable error codes (`PQ_REQUIRED`, `TLS_HANDSHAKE`, `CERT_UNTRUSTED`, `TIMEOUT`, `BAD_INPUT`, `CONNECT`, `HTTP`, `LIBRARY`), each with a hint. v1 `uni_request` stays: mode 0 = pq-required, 1 = hybrid, 2 = classical.
+- **Bindings** (`bindings/{go,python,ts,csharp,java}`, `bindings/test-all.sh`): every language has the same shape. `Client()` defaults to policy `hybrid` and the OS trust store, takes a per-request policy override, and offers `request(url, options)`, `get`, `post` and `version()`. Errors carry the same codes. See `bindings/README.md`.
 
 ## Clients
 - `client`: the test matrix (run the server with `--demo-insecure`).
-- **`pqcurl`**: a curl-like post-quantum client. It trusts the OS roots plus `certs/ca.pem`.
+- **`pqcurl`**: a curl-like client that always prints key_exchange and post_quantum. It trusts the OS roots plus `certs/ca.pem`.
   ```sh
-  pqcurl https://localhost:8443/                # hybrid REQUIRED by default
+  pqcurl https://localhost:8443/                # policy hybrid (default)
+  pqcurl --require-pq https://localhost:8446/   # = --policy pq-required; classical servers refused
+  pqcurl --policy classical https://localhost:8444/
   pqcurl --http3 https://localhost:8443/
   pqcurl wss://localhost:8443/ws -d hello
-  pqcurl --profile cnsa2 https://localhost:8445/   # CNSA 2.0 (server started with --profile cnsa2; TCP only)
-  pqcurl http://localhost:8088/                 # plaintext, warns, exit 3
+  pqcurl --policy cnsa2 https://localhost:8445/    # CNSA 2.0 (server started with --profile cnsa2; TCP only)
+  pqcurl http://localhost:8088/                 # plaintext, warns (refused with exit 3 under pq-required/cnsa2)
   pqcurl https://cloudflare.com/cdn-cgi/trace   # real-world PQ check (look for kex=)
   ```
-  Exit codes: 0 ok · 1 error or handshake refused · 3 succeeded but not post-quantum (in the default require mode).
+  Exit codes: 0 ok (check post_quantum) · 1 error or handshake refused · 2 usage · 3 PQ policy not met (plaintext under pq-required/cnsa2).
 
 ## Run
 ```sh
@@ -73,8 +80,8 @@ cargo run --bin pqcurl -- https://localhost:8443/
 plain      http GET / ws echo                     PASS  key_exchange=none
 classical  https / wss / h3  :8444                PASS  X25519
 PQ         https / wss / h3  :8443 hybrid client  PASS  X25519MLKEM768
-PQ         https :8443 classical client           PASS  X25519 (pre-0.2 result: :8443 TCP is now require-only and refuses this client)
-PQ         h3 :8443 classical client              PASS  refused: NoKxGroupsInCommon
+hybrid     https / h3 :8443 classical client      PASS  X25519, post_quantum false (interop)
+pq-req     https / h3 :8446 classical client      PASS  refused (HandshakeFailure / NoKxGroupsInCommon)
 pqcurl     https://localhost:8443 (also --http3, wss)       X25519MLKEM768
 pqcurl     https://localhost:8444 (require)                 refused (HandshakeFailure)
 pqcurl     https://cloudflare.com  HTTPS and HTTP/3         Cloudflare reports kex=X25519MLKEM768
@@ -83,6 +90,5 @@ openssl 4.1 s_client -groups X25519MLKEM768 :8443           Negotiated TLS1.3 gr
 
 ## Not yet
 - HTTP/2 is offered through ALPN, but the clients use HTTP/1.1.
-- quinn doesn't expose the negotiated group, so HTTP/3 PQ is proven by offering only the hybrid.
-- No load balancer, mTLS to replicas or config file yet (docs ADR-0010/0011). The cnsa2 chain has a P-384 root, so it is not yet fully CNSA 2.0 (ADR-0016). `pqcurl --prefer/--classical` were removed.
-- macOS system curl (LibreSSL) can't do the hybrid. Use pqcurl, OpenSSL 3.5+ or a current browser.
+- quinn exposes the negotiated QUIC group only behind its `__rustls-post-quantum-test` feature (enabled here; it adds just that field). The QUIC cipher is still not exposed.
+- No load balancer, mTLS to replicas or config file yet (docs ADR-0010/0011). The cnsa2 chain has a P-384 root, so it is not yet fully CNSA 2.0 (ADR-0016).- macOS system curl (LibreSSL) can't do the hybrid. Use pqcurl, OpenSSL 3.5+ or a current browser.

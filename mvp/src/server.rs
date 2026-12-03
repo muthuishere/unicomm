@@ -94,9 +94,7 @@ fn load_cert(kx: Kx) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'sta
     Ok((certs, key))
 }
 
-fn profile_label(kx: Kx) -> &'static str {
-    match kx { Kx::Require => "default", Kx::Cnsa2 => "cnsa2", Kx::Classical => "classical-demo", Kx::Prefer => "prefer-demo" }
-}
+fn profile_label(kx: Kx) -> &'static str { Policy::from_kx(kx).name() }
 
 // ---- handshake telemetry: one JSON line per handshake on stdout + Prometheus counters on GET /metrics ----
 static METRICS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -105,8 +103,8 @@ fn bump(key: String) { if let Ok(mut m) = METRICS.lock() { *m.entry(key).or_inse
 
 fn log_handshake(peer: SocketAddr, proto: &str, group: &str, cipher: &str, kx: Kx) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    println!("{}", serde_json::json!({"ts": ts as u64, "event": "handshake", "peer": peer.to_string(), "proto": proto, "group": group, "cipher": cipher, "profile": profile_label(kx), "post_quantum": is_pq(group)}));
-    bump(format!("unicomm_handshakes_total{{group=\"{}\",cipher=\"{}\",proto=\"{}\"}}", esc(group), esc(cipher), esc(proto)));
+    println!("{}", serde_json::json!({"ts": ts as u64, "event": "handshake", "peer": peer.to_string(), "proto": proto, "group": group, "cipher": cipher, "policy": profile_label(kx), "profile": profile_label(kx), "post_quantum": is_pq(group)}));
+    bump(format!("unicomm_handshakes_total{{group=\"{}\",cipher=\"{}\",proto=\"{}\",policy=\"{}\",pq=\"{}\"}}", esc(group), esc(cipher), esc(proto), profile_label(kx), is_pq(group)));
 }
 
 fn log_refused(peer: SocketAddr, proto: &str, kx: Kx, err: &str) {
@@ -117,8 +115,8 @@ fn log_refused(peer: SocketAddr, proto: &str, kx: Kx, err: &str) {
         else if err.contains("eof") || err.contains("reset") || err.contains("timed out") { "connection_closed" }
         else { "other" };
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    println!("{}", serde_json::json!({"ts": ts as u64, "event": "handshake_refused", "peer": peer.to_string(), "proto": proto, "profile": profile_label(kx), "reason": reason, "error": err}));
-    bump(format!("unicomm_handshake_refused_total{{reason=\"{reason}\"}}"));
+    println!("{}", serde_json::json!({"ts": ts as u64, "event": "handshake_refused", "peer": peer.to_string(), "proto": proto, "policy": profile_label(kx), "profile": profile_label(kx), "reason": reason, "error": err}));
+    bump(format!("unicomm_handshake_refused_total{{reason=\"{reason}\",policy=\"{}\"}}", profile_label(kx)));
 }
 
 async fn metrics() -> impl IntoResponse {
@@ -133,7 +131,7 @@ async fn metrics() -> impl IntoResponse {
 fn server_config(kx: Kx, alpn: &[&[u8]]) -> Result<rustls::ServerConfig> {
     let (certs, key) = load_cert(kx)?;
     let mut cfg = rustls::ServerConfig::builder_with_provider(provider(kx))
-        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_protocol_versions(tls_versions(kx))?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
     cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
@@ -142,8 +140,8 @@ fn server_config(kx: Kx, alpn: &[&[u8]]) -> Result<rustls::ServerConfig> {
 }
 
 async fn index(Extension(c): Extension<ConnInfo>) -> impl IntoResponse {
-    let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"{}\",\"alpn\":\"{}\",\"key_exchange\":\"{}\",\"cipher\":\"{}\",\"profile\":\"{}\",\"post_quantum\":{}}}\n",
-        c.proto, c.alpn, c.group, c.cipher, c.profile, c.pq);
+    let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"{}\",\"alpn\":\"{}\",\"key_exchange\":\"{}\",\"cipher\":\"{}\",\"policy\":\"{}\",\"profile\":\"{}\",\"post_quantum\":{}}}\n",
+        c.proto, c.alpn, c.group, c.cipher, c.profile, c.profile, c.pq);
     ([(header::CONTENT_TYPE, "application/json".to_string()),
       (header::ALT_SVC, if c.port == 0 { String::new() } else { format!("h3=\":{}\"; ma=86400", c.port) }),
       (header::STRICT_TRANSPORT_SECURITY, if c.port == 0 { "max-age=0".to_string() } else { "max-age=300".to_string() }),
@@ -181,7 +179,7 @@ async fn api_run(axum::extract::Path(id): axum::extract::Path<String>) -> impl I
 
 async fn api_custom(axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> impl IntoResponse {
     let g = |k: &str, d: &str| q.get(k).cloned().unwrap_or(d.into());
-    let kx = match g("kx", "require").as_str() { "classical" => Kx::Classical, "prefer" => Kx::Prefer, _ => Kx::Require };
+    let kx = match g("kx", g("policy", "hybrid").as_str()).as_str() { "require" => Kx::Require, "prefer" => Kx::Prefer, p => Policy::parse(p).unwrap_or(Policy::DEFAULT).kx() };
     let port: u16 = g("port", "8443").parse().unwrap_or(8443);
     let o = crate::probe::custom(&g("proto", "https"), port, kx, &g("path", "/"), &g("msg", "")).await;
     ([(header::CONTENT_TYPE, "application/json")],
@@ -217,7 +215,7 @@ async fn serve_tls_tcp(port: u16, kx: Kx) -> Result<()> {
             let alpn = conn.alpn_protocol().map(|a| String::from_utf8_lossy(a).into_owned()).unwrap_or_default();
             let info = ConnInfo { proto: if alpn == "h2" { "HTTP/2".into() } else { "HTTP/1.1".into() }, pq: is_pq(&group), group: group.clone(), alpn, port, cipher: cipher.clone(), profile: profile_label(kx).into() };
             log_handshake(peer, &info.proto, &group, &cipher, kx);
-            if !info.pq { eprintln!("[warn] :{port} {peer} negotiated classical key exchange {group}: not post-quantum"); }
+            if !info.pq { eprintln!("[info] :{port} ({}) {peer} negotiated classical key exchange {group}: not post-quantum", profile_label(kx)); }
             let svc = TowerToHyperService::new(router.layer(Extension(info)));
             let _ = auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(tls), svc).await;
         });
@@ -234,7 +232,7 @@ async fn serve_plain_http() -> Result<()> {
 }
 
 async fn serve_h3(port: u16, kx: Kx) -> Result<()> {
-    // PQ port: hybrid-only, so a completed QUIC handshake proves X25519MLKEM768. Classical port: no ML-KEM offered.
+    // The negotiated group is read per connection (quic_conn_group), so hybrid listeners report it too.
     let tls = server_config(kx, &[b"h3"])?;
     let qcfg = quinn::ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::with_initial(Arc::new(tls), quic_initial_suite())?));
     if let Ok(ep6) = quinn::Endpoint::server(qcfg.clone(), SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))) {
@@ -250,14 +248,14 @@ async fn accept_h3(ep: quinn::Endpoint, port: u16, kx: Kx) {
         tokio::spawn(async move {
             let peer = inc.remote_address();
             let conn = match inc.await { Ok(c) => c, Err(e) => { log_refused(peer, "quic", kx, &format!("{e:?}")); return; } };
-            let group = quic_group(kx);
+            let group = quic_conn_group(&conn, kx);
             let cipher = quic_cipher(kx);
             log_handshake(peer, "HTTP/3", &group, &cipher, kx);
             let kx_name = group.clone();
             let profile = profile_label(kx);
             let mut h3c = match h3::server::Connection::new(h3_quinn::Connection::new(conn)).await { Ok(c) => c, Err(_) => return };
             while let Ok(Some(resolver)) = h3c.accept().await {
-                let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"HTTP/3\",\"key_exchange\":\"{kx_name}\",\"cipher\":\"{cipher}\",\"profile\":\"{profile}\",\"post_quantum\":{}}}\n", is_pq(&kx_name));
+                let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"HTTP/3\",\"key_exchange\":\"{kx_name}\",\"cipher\":\"{cipher}\",\"policy\":\"{profile}\",\"profile\":\"{profile}\",\"post_quantum\":{}}}\n", is_pq(&kx_name));
                 tokio::spawn(async move {
                     let Ok((_req, mut stream)) = resolver.resolve_request().await else { return };
                     let resp = http::Response::builder().header("content-type", "application/json")
@@ -272,16 +270,34 @@ async fn accept_h3(ep: quinn::Endpoint, port: u16, kx: Kx) {
 }
 
 pub async fn run(args: Vec<String>) -> Result<()> {
-    // Phase 1 rule: post-quantum is mandatory. :8443 (TCP and QUIC) offers X25519MLKEM768 only; classical clients are refused.
-    let tcp_kx = Kx::Require;
+    // Listeners, one TLS policy each (see lib.rs Policy):
+    //   :8443 hybrid by default (--policy <name> overrides), TCP + QUIC; accepts PQ and classical clients and logs which.
+    //   :8446 pq-required, TCP + QUIC; classical clients are refused.
+    //   :8445 cnsa2, TCP only, started with --profile cnsa2.
+    //   :8444 classical (TCP + QUIC) and :8088 plaintext, only with --demo-insecure.
+    let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix(&format!("{name}=")).map(|s| s.to_string())));
+    let main_policy = match flag("--policy") {
+        Some(p) => Policy::parse(&p).ok_or_else(|| anyhow::anyhow!("unknown --policy {p:?}: valid policies are hybrid, pq-required, cnsa2, classical"))?,
+        None => Policy::DEFAULT,
+    };
+    let main_kx = main_policy.kx();
     let demo = args.iter().any(|a| a == "--demo-insecure");
-    let cnsa2 = args.windows(2).any(|w| w[0] == "--profile" && w[1] == "cnsa2") || args.iter().any(|a| a == "--profile=cnsa2");
+    let cnsa2 = flag("--profile").as_deref() == Some("cnsa2");
     load_or_create_cert()?; // once, before the listeners start (they ran concurrently and raced)
-    println!("UniComm PQ MVP");
-    println!("  https+wss :{PQ_PORT}  groups {:?}", group_names(&provider(tcp_kx)));
-    println!("  h3   udp/{PQ_PORT}  groups {:?}", group_names(&provider(Kx::Require)));
-    println!("  metrics   https://localhost:{PQ_PORT}/metrics");
-    let mut tasks = vec![tokio::spawn(serve_tls_tcp(PQ_PORT, tcp_kx)), tokio::spawn(serve_h3(PQ_PORT, Kx::Require))];
+    println!("UniComm MVP (TLS policy per listener; default policy hybrid)");
+    println!("  https+wss :{DEFAULT_PORT}  policy {}  groups {:?}", main_policy.name(), group_names(&provider(main_kx)));
+    let mut tasks = vec![tokio::spawn(serve_tls_tcp(DEFAULT_PORT, main_kx))];
+    if main_kx == Kx::Cnsa2 {
+        println!("  h3   udp/{DEFAULT_PORT}  not offered (policy cnsa2: rustls QUIC requires AES-128-GCM to be negotiable)");
+    } else {
+        println!("  h3   udp/{DEFAULT_PORT}  policy {}", main_policy.name());
+        tasks.push(tokio::spawn(serve_h3(DEFAULT_PORT, main_kx)));
+    }
+    println!("  https+wss+h3 :{PQ_REQUIRED_PORT}  policy pq-required  groups {:?}", group_names(&provider(Kx::Require)));
+    tasks.push(tokio::spawn(serve_tls_tcp(PQ_REQUIRED_PORT, Kx::Require)));
+    tasks.push(tokio::spawn(serve_h3(PQ_REQUIRED_PORT, Kx::Require)));
+    println!("  metrics   https://localhost:{DEFAULT_PORT}/metrics");
     if cnsa2 {
         println!("  [cnsa2] https+wss :{CNSA2_PORT}  groups {:?}  cipher TLS13_AES_256_GCM_SHA384  cert ML-DSA-87 (P-384 root)", group_names(&provider(Kx::Cnsa2)));
         // No udp/8445: rustls refuses to build a QUIC connection unless TLS13_AES_128_GCM_SHA256 is an enabled
@@ -291,8 +307,8 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     }
     if demo {
         println!("  [demo-insecure] http+ws   :{HTTP_PORT}  plaintext");
-        println!("  [demo-insecure] https+wss :{CLASSIC_PORT}  groups {:?}", group_names(&provider(Kx::Classical)));
-        println!("  [demo-insecure] h3   udp/{CLASSIC_PORT}  classical");
+        println!("  [demo-insecure] https+wss :{CLASSIC_PORT}  policy classical  groups {:?}", group_names(&provider(Kx::Classical)));
+        println!("  [demo-insecure] h3   udp/{CLASSIC_PORT}  policy classical");
         tasks.push(tokio::spawn(serve_plain_http()));
         tasks.push(tokio::spawn(serve_tls_tcp(CLASSIC_PORT, Kx::Classical)));
         tasks.push(tokio::spawn(serve_h3(CLASSIC_PORT, Kx::Classical)));

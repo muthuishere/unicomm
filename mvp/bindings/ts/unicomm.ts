@@ -1,11 +1,27 @@
-// UniComm: post-quantum-only HTTPS / HTTP/3 client for Node.js (koffi over the C ABI v2).
+// UniComm: HTTPS / HTTP/3 client for Node.js with a configurable TLS 1.3 policy (hybrid post-quantum by default); koffi over the C ABI v2).
 // Written for Node 24 type stripping: no enums, namespaces or parameter properties.
 import koffi from "koffi";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type Profile = "default" | "cnsa2";
+/** TLS key-exchange policy. HYBRID (default) prefers X25519MLKEM768 and falls back to classical groups. */
+export type Policy = "hybrid" | "pq-required" | "cnsa2" | "classical";
+/** Back-compat: "default" is an alias of "hybrid". */
+export type Profile = Policy | "default";
+export const HYBRID = "hybrid" as const;
+export const PQ_REQUIRED = "pq-required" as const;
+export const CNSA2 = "cnsa2" as const;
+export const CLASSICAL = "classical" as const;
+const POLICIES: readonly string[] = [HYBRID, PQ_REQUIRED, CNSA2, CLASSICAL];
+
+function resolvePolicy(p: string | undefined | null): Policy {
+  const v = p ?? HYBRID;
+  if (v === "default") return HYBRID;
+  if (!POLICIES.includes(v)) throw new UniCommError("BAD_INPUT", "unknown policy " + v,
+    "use 'hybrid', 'pq-required', 'cnsa2' or 'classical'");
+  return v as Policy;
+}
 export type ErrorCode =
   | "PQ_REQUIRED" | "TLS_HANDSHAKE" | "CERT_UNTRUSTED" | "TIMEOUT"
   | "BAD_INPUT" | "CONNECT" | "HTTP" | "LIBRARY";
@@ -25,6 +41,9 @@ export class UniCommError extends Error {
 export interface ClientOptions {
   /** Extra PEM CA trusted in addition to the OS store. */
   caPath?: string | null;
+  /** TLS policy, default "hybrid". */
+  policy?: Policy;
+  /** Back-compat alias for policy ("default" = hybrid). */
   profile?: Profile;
   http3?: boolean;
   timeoutMs?: number;
@@ -35,6 +54,8 @@ export interface RequestOptions {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  /** Per-request policy override. */
+  policy?: Policy;
 }
 
 export class Response {
@@ -44,8 +65,10 @@ export class Response {
   readonly protocol: string;
   readonly keyExchange: string;
   readonly cipher: string;
-  readonly profile: Profile;
-  readonly postQuantum: true = true;
+  readonly policy: Policy;
+  readonly profile: Policy;
+  /** true when a post-quantum key exchange was negotiated. */
+  readonly postQuantum: boolean;
   constructor(r: any) {
     this.status = r.status;
     this.headers = r.headers ?? {};
@@ -53,7 +76,9 @@ export class Response {
     this.protocol = r.protocol ?? "";
     this.keyExchange = r.key_exchange ?? "";
     this.cipher = r.cipher ?? "";
-    this.profile = r.profile ?? "default";
+    this.policy = resolvePolicy(r.policy ?? r.profile);
+    this.profile = this.policy;
+    this.postQuantum = r.post_quantum === true;
   }
   text(): string { return this.body; }
   json<T = unknown>(): T { return JSON.parse(this.body) as T; }
@@ -62,7 +87,9 @@ export class Response {
 export interface VersionInfo {
   abi: number;
   version: string;
-  profiles: Profile[];
+  policies: Policy[];
+  default_policy: Policy;
+  profiles: Policy[];
   key_exchange: Record<string, string>;
 }
 
@@ -107,12 +134,12 @@ function take(n: Native, p: unknown): string {
   try { return koffi.decode(p, "char", -1); } finally { n.free(p); }
 }
 
-function buildOpts(c: Required<Omit<ClientOptions, "caPath" | "timeoutMs">> & ClientOptions, url: string, o: RequestOptions): string {
+function buildOpts(c: Client, url: string, o: RequestOptions): string {
   if (!/^https:\/\//i.test(url)) throw new UniCommError("BAD_INPUT", "url must start with https:// (got " + url + ")",
-    "UniComm only speaks TLS 1.3 with post-quantum key exchange; use an https:// URL");
+    "UniComm only speaks TLS 1.3; use an https:// URL");
   const opts: Record<string, unknown> = {
     url, method: (o.method ?? "GET").toUpperCase(), headers: { ...c.headers, ...(o.headers ?? {}) },
-    http3: c.http3, ca_path: c.caPath ?? null, profile: c.profile,
+    http3: c.http3, ca_path: c.caPath ?? null, policy: resolvePolicy(o.policy ?? c.policy),
   };
   if (o.body) opts.body = o.body;
   if (c.timeoutMs) opts.timeout_ms = c.timeoutMs;
@@ -125,19 +152,16 @@ function parse(s: string): Response {
   return new Response(r);
 }
 
-/** Holds defaults. new Client() = default profile, OS trust store, PQ mandatory. */
+/** Holds defaults. new Client() = hybrid policy (PQ preferred, classical fallback), OS trust store. */
 export class Client {
   readonly caPath: string | null;
-  readonly profile: Profile;
+  readonly policy: Policy;
   readonly http3: boolean;
   readonly timeoutMs: number | undefined;
   readonly headers: Record<string, string>;
   constructor(opts: ClientOptions = {}) {
-    const profile = opts.profile ?? "default";
-    if (profile !== "default" && profile !== "cnsa2") throw new UniCommError("BAD_INPUT", "unknown profile " + profile,
-      "use 'default' (X25519MLKEM768) or 'cnsa2' (MLKEM1024)");
     this.caPath = opts.caPath ?? null;
-    this.profile = profile;
+    this.policy = resolvePolicy(opts.policy ?? opts.profile);
     this.http3 = opts.http3 ?? false;
     this.timeoutMs = opts.timeoutMs;
     this.headers = { ...(opts.headers ?? {}) };

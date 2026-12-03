@@ -1,7 +1,11 @@
 /* UniComm C ABI v2. Link: libunicomm_core.{so,dylib} / unicomm_core.dll
-   Post-quantum is mandatory. Profiles: "default" (TLS 1.3, X25519MLKEM768, AES-256-GCM preferred)
-   and "cnsa2" (TLS 1.3, MLKEM1024, TLS13_AES_256_GCM_SHA384 only, ML-DSA-87 / P-384 certificates).
-   There is no classical mode. Every char* returned by the library is freed with uni_string_free. */
+   TLS policy is configurable per request (wire names):
+     "hybrid"      DEFAULT. TLS 1.3 preferred (1.2 allowed over TCP); offers X25519MLKEM768, then X25519, secp256r1,
+                   secp384r1. Classical fallback allowed; every result reports key_exchange and post_quantum.
+     "pq-required" TLS 1.3, X25519MLKEM768 only; classical peers fail closed with PQ_REQUIRED.
+     "cnsa2"       TLS 1.3, MLKEM1024, TLS13_AES_256_GCM_SHA384 only, ML-DSA-87 / P-384 certificates (TCP only).
+     "classical"   X25519 / secp256r1 / secp384r1 only; explicit opt-in for legacy interop and benchmarking.
+   Every char* returned by the library is freed with uni_string_free. */
 #ifndef UNICOMM_H
 #define UNICOMM_H
 #include <stdint.h>
@@ -12,25 +16,28 @@ extern "C" {
 int32_t uni_abi_version(void);
 /* Free a string returned by the library. */
 void uni_string_free(char *p);
-/* JSON: {"abi":2,"version":"0.2.0","profiles":["default","cnsa2"],
-          "key_exchange":{"default":"X25519MLKEM768","cnsa2":"MLKEM1024"}}. Free with uni_string_free. */
+/* JSON: {"abi":2,"version":"0.3.0","policies":["hybrid","pq-required","cnsa2","classical"],"default_policy":"hybrid",
+          "profiles":[same as policies],"key_exchange":{"hybrid":"X25519MLKEM768,X25519,secp256r1,secp384r1",
+          "pq-required":"X25519MLKEM768","cnsa2":"MLKEM1024","classical":"X25519,secp256r1,secp384r1"}}. Free with uni_string_free. */
 char *uni_version_json(void);
-/* Start the PQ server in the background (https/wss :8443, h3 udp/8443). 0 started, 1 already, -1 error. */
+/* Start the server in the background: :8443 hybrid and :8446 pq-required (https/wss/h3 each); demo_insecure != 0
+   adds :8444 classical and :8088 plaintext. 0 started, 1 already, -1 error. */
 int32_t uni_server_start(const char *cert_dir, int32_t demo_insecure);
 /* v2. One request. opts_json:
      {"url":"https://...", (required, https only)
       "method":"GET", "headers":{"k":"v"}, "body":"...", "http3":false,
-      "ca_path":null, "profile":"default"|"cnsa2", "timeout_ms":10000}
+      "ca_path":null, "policy":"hybrid"|"pq-required"|"cnsa2"|"classical" (default "hybrid"),
+      "require_pq":false (true = sugar for pq-required), "profile":"default"|"cnsa2" (back-compat alias), "timeout_ms":10000}
    *out_json on success:
      {"ok":true,"status":200,"protocol":"HTTP/1.1"|"HTTP/3","key_exchange":"X25519MLKEM768","cipher":"TLS13_AES_256_GCM_SHA384",
-      "post_quantum":true,"profile":"default","headers":{...},"body":"..."}
+      "post_quantum":true|false,"policy":"hybrid","profile":"hybrid","headers":{...},"body":"..."}
+   PQ_REQUIRED is returned only when the policy demands PQ (pq-required, cnsa2).
    *out_json on failure:
      {"ok":false,"error_code":"PQ_REQUIRED"|"TLS_HANDSHAKE"|"CERT_UNTRUSTED"|"TIMEOUT"|"BAD_INPUT"|"CONNECT"|"HTTP",
       "error":"...","hint":"..."}
    Returns 0 on success, 1 on a request error, 2 on an internal error. Always free *out_json with uni_string_free. */
 int32_t uni_request_json(const char *opts_json, char **out_json);
-/* v1 (kept). GET over TLS 1.3 with the default profile. mode must be 0 (post-quantum required); any other value
-   is refused with BAD_INPUT. http3 != 0 for HTTP/3. ca_path: extra trusted CA PEM or NULL.
+/* v1 (kept). One GET. mode: 0 = pq-required, 1 = hybrid, 2 = classical; any other value is BAD_INPUT. http3 != 0 for HTTP/3. ca_path: extra trusted CA PEM or NULL.
    *out = JSON as uni_request_json; free with uni_string_free. Returns 0 on success. */
 int32_t uni_request(const char *url, int32_t mode, int32_t http3, const char *ca_path, char **out);
 #ifdef __cplusplus

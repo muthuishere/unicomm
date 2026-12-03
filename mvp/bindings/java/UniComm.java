@@ -1,4 +1,4 @@
-// UniComm: post-quantum-only HTTPS / HTTP/3 client for Java (FFM API, JDK 22+, C ABI v2).
+// UniComm: HTTPS / HTTP/3 client for Java with a configurable TLS policy (FFM API, JDK 22+, C ABI v2).
 // Run with: java --enable-native-access=ALL-UNNAMED ...
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
@@ -8,16 +8,35 @@ import java.time.Duration;
 import java.util.*;
 
 /**
- * Post-quantum-only HTTP client. Every request is TLS 1.3 with a post-quantum key
- * exchange; there is no switch to turn that off.
+ * HTTP client over TLS 1.3 with a configurable key-exchange policy. The default,
+ * {@link Policy#HYBRID}, offers post-quantum X25519MLKEM768 first and falls back to
+ * classical groups; {@link Policy#PQ_REQUIRED} and {@link Policy#CNSA2} refuse anything else.
  *
  * <pre>
  * UniComm.Response r = UniComm.defaultClient().get("https://example.com/");
- * UniComm c = UniComm.builder().caPath("ca.pem").profile(UniComm.Profile.CNSA2).build();
+ * UniComm c = UniComm.builder().caPath("ca.pem").policy(UniComm.Policy.PQ_REQUIRED).build();
+ * UniComm.Response r2 = c.get("https://example.com/", UniComm.Policy.CLASSICAL); // per-request override
  * </pre>
  */
 public final class UniComm {
-    public enum Profile { DEFAULT, CNSA2; String wire() { return this == CNSA2 ? "cnsa2" : "default"; } }
+    /** TLS key-exchange policy. HYBRID is the default. */
+    public enum Policy {
+        HYBRID("hybrid"), PQ_REQUIRED("pq-required"), CNSA2("cnsa2"), CLASSICAL("classical");
+        private final String wire;
+        Policy(String wire) { this.wire = wire; }
+        /** Wire value sent to the native core, e.g. "pq-required". */
+        public String wire() { return wire; }
+        public static Policy fromWire(String s) {
+            for (Policy p : values()) if (p.wire.equals(s)) return p;
+            throw new IllegalArgumentException("unknown policy: " + s);
+        }
+    }
+
+    /** Policy wire values. */
+    public static final String POLICY_HYBRID = "hybrid", POLICY_PQ_REQUIRED = "pq-required", POLICY_CNSA2 = "cnsa2", POLICY_CLASSICAL = "classical";
+
+    /** Back-compat alias kept for the old profile option: DEFAULT maps to HYBRID, CNSA2 to CNSA2. */
+    public enum Profile { DEFAULT, CNSA2; Policy policy() { return this == CNSA2 ? Policy.CNSA2 : Policy.HYBRID; } }
 
     /** Stable error codes. */
     public static final String PQ_REQUIRED = "PQ_REQUIRED", TLS_HANDSHAKE = "TLS_HANDSHAKE", CERT_UNTRUSTED = "CERT_UNTRUSTED",
@@ -35,47 +54,57 @@ public final class UniComm {
     }
 
     public record Response(int status, Map<String, String> headers, String body, String protocol,
-                           String keyExchange, String cipher, String profile) {
-        public boolean postQuantum() { return true; }
+                           String keyExchange, String cipher, String profile, String policy, boolean postQuantum) {
         public String text() { return body; }
         /** Parsed body: Map, List, String, Double, Boolean or null. */
         public Object json() { return Json.parse(body); }
     }
 
-    public record VersionInfo(int abi, String version, List<String> profiles, Map<String, String> keyExchange) {}
+    public record VersionInfo(int abi, String version, List<String> policies, String defaultPolicy,
+                              List<String> profiles, Map<String, String> keyExchange) {}
 
     public static final class Builder {
-        private String caPath; private Profile profile = Profile.DEFAULT; private boolean http3; private Duration timeout;
+        private String caPath; private Policy policy = Policy.HYBRID; private boolean http3; private Duration timeout;
         private final Map<String, String> headers = new LinkedHashMap<>();
         /** Extra PEM CA trusted in addition to the OS store. */
         public Builder caPath(String p) { caPath = p; return this; }
-        public Builder profile(Profile p) { profile = Objects.requireNonNull(p); return this; }
+        /** TLS policy for this client (default HYBRID). */
+        public Builder policy(Policy p) { policy = Objects.requireNonNull(p); return this; }
+        /** Old profile option; mapped to a policy. */
+        public Builder profile(Profile p) { policy = Objects.requireNonNull(p).policy(); return this; }
         public Builder http3(boolean on) { http3 = on; return this; }
         public Builder timeout(Duration d) { timeout = d; return this; }
         public Builder header(String k, String v) { headers.put(k, v); return this; }
         public UniComm build() { return new UniComm(this); }
     }
 
-    private final String caPath; private final Profile profile; private final boolean http3; private final Duration timeout;
+    private final String caPath; private final Policy policy; private final boolean http3; private final Duration timeout;
     private final Map<String, String> headers;
-    private UniComm(Builder b) { caPath = b.caPath; profile = b.profile; http3 = b.http3; timeout = b.timeout; headers = Map.copyOf(b.headers); }
+    private UniComm(Builder b) { caPath = b.caPath; policy = b.policy; http3 = b.http3; timeout = b.timeout; headers = Map.copyOf(b.headers); }
 
     public static Builder builder() { return new Builder(); }
     private static final UniComm DEFAULT = builder().build();
-    /** Default profile, OS trust store. */
+    /** Default (hybrid) policy, OS trust store. */
     public static UniComm defaultClient() { return DEFAULT; }
 
-    public Response get(String url) { return send("GET", url, null, Map.of()); }
-    public Response post(String url, String body, String contentType) { return send("POST", url, body, Map.of("content-type", contentType)); }
+    public Response get(String url) { return send("GET", url, null, Map.of(), null); }
+    /** GET with a per-request policy override. */
+    public Response get(String url, Policy policy) { return send("GET", url, null, Map.of(), policy); }
+    public Response post(String url, String body, String contentType) { return send("POST", url, body, Map.of("content-type", contentType), null); }
+    public Response post(String url, String body, String contentType, Policy policy) { return send("POST", url, body, Map.of("content-type", contentType), policy); }
 
-    public Response send(String method, String url, String body, Map<String, String> extraHeaders) {
+    public Response send(String method, String url, String body, Map<String, String> extraHeaders) { return send(method, url, body, extraHeaders, null); }
+
+    /** @param policyOverride per-request policy, or null to use the client's policy */
+    public Response send(String method, String url, String body, Map<String, String> extraHeaders, Policy policyOverride) {
+        Policy pol = policyOverride != null ? policyOverride : policy;
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://"))
             throw new UniCommException(BAD_INPUT, "url must start with https:// (got " + url + ")",
-                    "UniComm only speaks TLS 1.3 with post-quantum key exchange; use an https:// URL");
+                    "UniComm only speaks TLS 1.3; use an https:// URL");
         Map<String, String> h = new LinkedHashMap<>(headers); h.putAll(extraHeaders);
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("url", url); o.put("method", method.toUpperCase(Locale.ROOT)); o.put("headers", h); o.put("http3", http3);
-        o.put("ca_path", caPath); o.put("profile", profile.wire());
+        o.put("ca_path", caPath); o.put("policy", pol.wire());
         if (body != null && !body.isEmpty()) o.put("body", body);
         if (timeout != null) o.put("timeout_ms", timeout.toMillis());
         Native n = Native.get();
@@ -91,7 +120,8 @@ public final class UniComm {
         Map<String, String> hd = new LinkedHashMap<>();
         if (r.get("headers") instanceof Map<?, ?> m) m.forEach((k, v) -> hd.put(String.valueOf(k), String.valueOf(v)));
         return new Response(((Number) r.get("status")).intValue(), hd, str(r.get("body"), ""), str(r.get("protocol"), ""),
-                str(r.get("key_exchange"), ""), str(r.get("cipher"), ""), str(r.get("profile"), profile.wire()));
+                str(r.get("key_exchange"), ""), str(r.get("cipher"), ""), str(r.get("profile"), pol.wire()),
+                str(r.get("policy"), pol.wire()), Boolean.TRUE.equals(r.get("post_quantum")));
     }
 
     @SuppressWarnings("unchecked")
@@ -104,7 +134,10 @@ public final class UniComm {
         ((Map<String, Object>) v.get("key_exchange")).forEach((k, x) -> kx.put(k, String.valueOf(x)));
         List<String> profiles = new ArrayList<>();
         for (Object p : (List<Object>) v.get("profiles")) profiles.add(String.valueOf(p));
-        return new VersionInfo(((Number) v.get("abi")).intValue(), str(v.get("version"), ""), profiles, kx);
+        List<String> policies = new ArrayList<>();
+        if (v.get("policies") instanceof List<?> pl) for (Object p : pl) policies.add(String.valueOf(p));
+        return new VersionInfo(((Number) v.get("abi")).intValue(), str(v.get("version"), ""), policies,
+                str(v.get("default_policy"), "hybrid"), profiles, kx);
     }
 
     private static String str(Object o, String dflt) { return o == null ? dflt : String.valueOf(o); }

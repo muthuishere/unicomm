@@ -1,7 +1,9 @@
-"""UniComm: a post-quantum-only HTTPS client for Python.
+"""UniComm: an HTTPS / HTTP/3 client for Python with a configurable TLS 1.3 key-exchange policy.
 
-Every request is TLS 1.3 with a post-quantum hybrid key exchange. There is no
-switch to turn that off; classical-only peers raise PQRequiredError.
+The default policy is HYBRID (X25519MLKEM768 preferred, classical groups as fallback).
+Use PQ_REQUIRED or CNSA2 to refuse peers that cannot do post-quantum key exchange
+(they raise PQRequiredError), or CLASSICAL to disable post-quantum groups.
+Response.post_quantum says whether the negotiated group was post-quantum.
 
     import unicomm
     r = unicomm.get("https://example.com/")
@@ -18,13 +20,18 @@ from pathlib import Path
 from typing import Any, Literal, Mapping, Optional
 
 __all__ = [
-    "Client", "Response", "VersionInfo", "get", "post", "request", "version",
+    "Client", "Response", "VersionInfo", "Policy", "HYBRID", "PQ_REQUIRED", "CNSA2", "CLASSICAL", "get", "post", "request", "version",
     "UniCommError", "PQRequiredError", "TLSHandshakeError", "CertUntrustedError",
     "TimeoutError", "BadInputError", "ConnectError", "HTTPError", "LibraryError",
 ]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
-Profile = Literal["default", "cnsa2"]
+Policy = Literal["hybrid", "pq-required", "cnsa2", "classical"]
+HYBRID: Policy = "hybrid"  # default: X25519MLKEM768, X25519, secp256r1, secp384r1
+PQ_REQUIRED: Policy = "pq-required"  # X25519MLKEM768 only
+CNSA2: Policy = "cnsa2"  # MLKEM1024 only (HTTP/3 not supported)
+CLASSICAL: Policy = "classical"  # X25519, secp256r1, secp384r1
+_POLICIES = (HYBRID, PQ_REQUIRED, CNSA2, CLASSICAL)
 
 
 class UniCommError(Exception):
@@ -65,7 +72,8 @@ class Response:
     key_exchange: str
     cipher: str
     profile: str
-    post_quantum: bool = True
+    post_quantum: bool = False
+    policy: str = ""
 
     def text(self) -> str:
         return self.body
@@ -79,6 +87,8 @@ class VersionInfo:
     abi: int
     version: str
     profiles: list[str]
+    policies: list[str] = field(default_factory=list)
+    default_policy: str = HYBRID
     key_exchange: dict[str, str] = field(default_factory=dict)
 
 
@@ -132,38 +142,51 @@ def _take(lib: ctypes.CDLL, p: Optional[int]) -> str:
         lib.uni_string_free(p)
 
 
-class Client:
-    """Holds defaults. Client() = default profile, OS trust store, PQ mandatory."""
+def _norm_policy(policy: Optional[str]) -> str:
+    if policy is None or policy == "default":
+        return HYBRID
+    if policy not in _POLICIES:
+        raise BadInputError(f"unknown policy {policy!r}", "use one of: " + ", ".join(_POLICIES))
+    return policy
 
-    def __init__(self, *, ca_path: Optional[str | os.PathLike[str]] = None, profile: Profile = "default",
-                 http3: bool = False, timeout: Optional[float] = None, headers: Optional[Mapping[str, str]] = None):
-        if profile not in ("default", "cnsa2"):
-            raise BadInputError(f"unknown profile {profile!r}", "use 'default' (X25519MLKEM768) or 'cnsa2' (MLKEM1024)")
+
+class Client:
+    """Holds defaults. Client() = HYBRID policy, OS trust store.
+
+    policy is one of HYBRID (default), PQ_REQUIRED, CNSA2, CLASSICAL; any request can override it.
+    profile is the legacy spelling ("default" is HYBRID) and is used only when policy is not given.
+    """
+
+    def __init__(self, *, ca_path: Optional[str | os.PathLike[str]] = None, policy: Optional[Policy] = None,
+                 profile: Optional[str] = None, http3: bool = False, timeout: Optional[float] = None,
+                 headers: Optional[Mapping[str, str]] = None):
         self.ca_path = os.fspath(ca_path) if ca_path else None
-        self.profile = profile
+        self.policy = _norm_policy(policy if policy is not None else profile)
         self.http3 = http3
         self.timeout = timeout
         self.headers = dict(headers or {})
 
-    def get(self, url: str, *, headers: Optional[Mapping[str, str]] = None) -> Response:
-        return self.request("GET", url, headers=headers)
+    def get(self, url: str, *, headers: Optional[Mapping[str, str]] = None,
+            policy: Optional[Policy] = None) -> Response:
+        return self.request("GET", url, headers=headers, policy=policy)
 
     def post(self, url: str, body: str | bytes = "", *, json: Any = None,
-             headers: Optional[Mapping[str, str]] = None) -> Response:
+             headers: Optional[Mapping[str, str]] = None, policy: Optional[Policy] = None) -> Response:
         h = dict(headers or {})
         if json is not None:
             body = _json.dumps(json)
             h.setdefault("content-type", "application/json")
-        return self.request("POST", url, body=body, headers=h)
+        return self.request("POST", url, body=body, headers=h, policy=policy)
 
     def request(self, method: str, url: str, *, body: str | bytes = "",
-                headers: Optional[Mapping[str, str]] = None) -> Response:
+                headers: Optional[Mapping[str, str]] = None, policy: Optional[Policy] = None) -> Response:
+        pol = _norm_policy(policy) if policy is not None else self.policy
         if not url.lower().startswith("https://"):
             raise BadInputError(f"url must start with https:// (got {url})",
-                                "UniComm only speaks TLS 1.3 with post-quantum key exchange; use an https:// URL")
+                                "UniComm only speaks TLS 1.3; use an https:// URL")
         lib = _load()
         opts: dict[str, Any] = {"url": url, "method": method.upper(), "headers": {**self.headers, **(headers or {})},
-                                "http3": self.http3, "ca_path": self.ca_path, "profile": self.profile}
+                                "http3": self.http3, "ca_path": self.ca_path, "policy": pol}
         if body:
             opts["body"] = body.decode("utf-8") if isinstance(body, bytes) else body
         if self.timeout:
@@ -176,8 +199,8 @@ class Client:
             raise _BY_CODE.get(code, UniCommError)(r.get("error", "request failed"), r.get("hint", ""), code)
         return Response(status=r["status"], headers=r.get("headers") or {}, body=r.get("body", ""),
                         protocol=r.get("protocol", ""), key_exchange=r.get("key_exchange", ""),
-                        cipher=r.get("cipher", ""), profile=r.get("profile", self.profile),
-                        post_quantum=bool(r.get("post_quantum", True)))
+                        cipher=r.get("cipher", ""), profile=r.get("profile", pol),
+                        post_quantum=bool(r.get("post_quantum", False)), policy=r.get("policy", pol))
 
 
 _default = Client()
@@ -198,4 +221,5 @@ def request(method: str, url: str, *, body: str | bytes = "", **kw: Any) -> Resp
 def version() -> VersionInfo:
     lib = _load()
     v = _json.loads(_take(lib, lib.uni_version_json()))
-    return VersionInfo(abi=v["abi"], version=v["version"], profiles=v.get("profiles", []), key_exchange=v.get("key_exchange", {}))
+    return VersionInfo(abi=v["abi"], version=v["version"], profiles=v.get("profiles", []), policies=v.get("policies", []),
+                       default_policy=v.get("default_policy", HYBRID), key_exchange=v.get("key_exchange", {}))
