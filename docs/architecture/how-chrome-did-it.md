@@ -24,7 +24,7 @@ Researched live on 2026-12-03 with chrome-agent (public pages). Sources are in `
 - X25519MLKEM768 is available **only with the aws-lc-rs provider**, not ring. The `prefer-post-quantum` feature makes it the top-priority group. Pure MLKEM768 exists but is not on by default. A FIPS provider is available (FIPS 140-3 cert #4816). rustls also prefers AES-256 for its post-quantum margin.
 
 ## What we copy into the MVP
-1. Hybrid by default. Chrome/Cloudflare use `prefer` with classical fallback; UniComm goes further and makes it mandatory (`require`, ADR-0004 amendment 2026-12-03).
+1. Hybrid by default. Chrome/Cloudflare use `prefer` with classical fallback; UniComm does the same by default (`hybrid`, always reporting whether the session was PQ) and makes strict `pq-required` / `cnsa2` one setting away (ADR-0020).
 2. A `require` policy that fails closed for native↔native links (our SDK on both ends).
 3. Visible PQ status: a metric label, `tls status`, and a `doctor` warning, like OpenSSH 10.1.
 4. No PQ signature chains on public endpoints. Track MTC. ML-DSA only where both ends are ours.

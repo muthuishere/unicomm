@@ -1,6 +1,6 @@
 # ADR-0009: MVP scope: PQ in the UniComm Secure-web slice first
 
-Status: Accepted (owner, 2026-12-03): **Phase 1 = UniComm Secure Web with post-quantum, always on** · Date: 2026-12-03
+Status: Accepted (owner, 2026-12-03): **Phase 1 = UniComm Secure Web with post-quantum, always on** · Date: 2026-12-03 · Amended by ADR-0020 (PQ hybrid on by default; strict PQ selectable)
 
 ## Context
 The first MVP is the UniComm secure web milestone (M2/N2). Like Chrome and Cloudflare, ship key exchange first and measure adoption.

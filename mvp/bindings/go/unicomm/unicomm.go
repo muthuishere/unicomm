@@ -1,8 +1,10 @@
 // Package unicomm is the Go binding for the UniComm post-quantum HTTP client.
 //
-// Every connection is TLS 1.3 with a post-quantum hybrid key exchange. There is
-// no switch to turn that off: a peer that cannot do post-quantum is refused with
-// an *Error whose Code is PQRequired (or TLSHandshake).
+// Every connection is TLS 1.3. The key exchange is chosen by a Policy: hybrid
+// (the default) offers X25519MLKEM768 first and falls back to classical groups,
+// pq-required and cnsa2 refuse peers that cannot do post-quantum (an *Error whose
+// Code is PQRequired), and classical offers only classical groups. Response
+// reports what was actually negotiated in PostQuantum.
 //
 //	resp, err := unicomm.Get("https://example.com/")
 //	var ue *unicomm.Error
@@ -26,19 +28,40 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// Profile selects the post-quantum profile. Both are post-quantum.
-type Profile string
+// Policy selects the TLS key-exchange policy.
+type Policy string
 
 const (
-	// ProfileDefault negotiates X25519MLKEM768 (hybrid, RFC 10024).
-	ProfileDefault Profile = "default"
-	// ProfileCNSA2 negotiates MLKEM1024 only (NSA CNSA 2.0).
-	ProfileCNSA2 Profile = "cnsa2"
+	// PolicyHybrid (the default) offers X25519MLKEM768, X25519, secp256r1,
+	// secp384r1: post-quantum when the peer supports it, classical otherwise.
+	PolicyHybrid Policy = "hybrid"
+	// PolicyPQRequired offers X25519MLKEM768 only; classical-only peers fail with PQRequired.
+	PolicyPQRequired Policy = "pq-required"
+	// PolicyCNSA2 offers MLKEM1024 only (NSA CNSA 2.0); not available over HTTP/3.
+	PolicyCNSA2 Policy = "cnsa2"
+	// PolicyClassical offers X25519, secp256r1, secp384r1 only.
+	PolicyClassical Policy = "classical"
+)
+
+// Profile is the older name for Policy.
+//
+// Deprecated: use Policy.
+type Profile = Policy
+
+const (
+	// ProfileDefault is an alias of PolicyHybrid.
+	//
+	// Deprecated: use PolicyHybrid.
+	ProfileDefault = PolicyHybrid
+	// ProfileCNSA2 is an alias of PolicyCNSA2.
+	//
+	// Deprecated: use PolicyCNSA2.
+	ProfileCNSA2 = PolicyCNSA2
 )
 
 // Error codes. Compare with errors.As and (*Error).Code.
 const (
-	PQRequired    = "PQ_REQUIRED"    // the peer cannot do post-quantum key exchange
+	PQRequired    = "PQ_REQUIRED"    // pq-required/cnsa2 policy and the peer cannot do post-quantum key exchange
 	TLSHandshake  = "TLS_HANDSHAKE"  // TLS failed for another reason
 	CertUntrusted = "CERT_UNTRUSTED" // the server certificate does not chain to a trusted root
 	Timeout       = "TIMEOUT"
@@ -62,7 +85,9 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("unicomm %s: %s", e.Code, e.Message)
 }
 
-// Response of a successful request. PostQuantum is always true.
+// Response of a successful request. PostQuantum is true only when a
+// post-quantum group was negotiated (false for a classical group under the
+// hybrid or classical policy). Policy is the policy that was applied.
 type Response struct {
 	Status      int               `json:"status"`
 	Headers     map[string]string `json:"headers"`
@@ -71,7 +96,8 @@ type Response struct {
 	KeyExchange string            `json:"key_exchange"`
 	Cipher      string            `json:"cipher"`
 	PostQuantum bool              `json:"post_quantum"`
-	Profile     Profile           `json:"profile"`
+	Policy      Policy            `json:"policy"`
+	Profile     Policy            `json:"profile"` // same value as Policy
 }
 
 // Text returns the body as a string.
@@ -86,12 +112,14 @@ type Request struct {
 	URL     string
 	Headers map[string]string
 	Body    string
+	Policy  Policy // per-request override of Client.Policy; "" = use the client's
 }
 
-// Client holds defaults. The zero value is ready: default profile, OS trust store.
+// Client holds defaults. The zero value is ready: hybrid policy, OS trust store.
 type Client struct {
 	CAPath  string            // extra PEM CA file trusted in addition to the OS store; "" = OS store only
-	Profile Profile           // "" = ProfileDefault
+	Policy  Policy            // "" = PolicyHybrid
+	Profile Policy            // Deprecated: use Policy; used only when Policy is ""
 	HTTP3   bool              // use HTTP/3 over QUIC
 	Timeout time.Duration     // 0 = core default
 	Headers map[string]string // sent with every request
@@ -115,7 +143,7 @@ func (c *Client) Do(req Request) (*Response, error) {
 		return nil, err
 	}
 	if !strings.HasPrefix(strings.ToLower(req.URL), "https://") {
-		return nil, &Error{Code: BadInput, Message: "url must start with https:// (got " + req.URL + ")", Hint: "UniComm only speaks TLS 1.3 with post-quantum key exchange; use an https:// URL"}
+		return nil, &Error{Code: BadInput, Message: "url must start with https:// (got " + req.URL + ")", Hint: "UniComm only speaks TLS 1.3; use an https:// URL"}
 	}
 	method := req.Method
 	if method == "" {
@@ -128,11 +156,17 @@ func (c *Client) Do(req Request) (*Response, error) {
 	for k, v := range req.Headers {
 		headers[k] = v
 	}
-	profile := c.Profile
-	if profile == "" {
-		profile = ProfileDefault
+	policy := req.Policy
+	if policy == "" {
+		policy = c.Policy
 	}
-	opts := map[string]any{"url": req.URL, "method": strings.ToUpper(method), "headers": headers, "http3": c.HTTP3, "profile": string(profile)}
+	if policy == "" {
+		policy = c.Profile
+	}
+	if policy == "" || policy == "default" {
+		policy = PolicyHybrid
+	}
+	opts := map[string]any{"url": req.URL, "method": strings.ToUpper(method), "headers": headers, "http3": c.HTTP3, "policy": string(policy)}
 	if req.Body != "" {
 		opts["body"] = req.Body
 	}
@@ -179,13 +213,15 @@ func Post(url, contentType, body string) (*Response, error) {
 
 // VersionInfo describes the native core.
 type VersionInfo struct {
-	ABI         int               `json:"abi"`
-	Version     string            `json:"version"`
-	Profiles    []string          `json:"profiles"`
-	KeyExchange map[string]string `json:"key_exchange"`
+	ABI           int               `json:"abi"`
+	Version       string            `json:"version"`
+	Policies      []string          `json:"policies"`
+	DefaultPolicy string            `json:"default_policy"`
+	Profiles      []string          `json:"profiles"` // same as Policies
+	KeyExchange   map[string]string `json:"key_exchange"`
 }
 
-// Version reports the native core version and its profiles.
+// Version reports the native core version and its policies.
 func Version() (VersionInfo, error) {
 	var v VersionInfo
 	if err := load(); err != nil {

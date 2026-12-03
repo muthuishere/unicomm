@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UniComm · Post-Quantum MVP</title>
+<title>UniComm · TLS policy MVP</title>
 <style>
 :root{--bg:#0b0d10;--card:#13171c;--line:#232a32;--fg:#e6e9ee;--mut:#8b95a3;--ok:#3ecf8e;--bad:#ff5d5d;--pq:#8b7cff;--warn:#f5b84b}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif}
@@ -25,30 +25,30 @@ select,input{background:#1c2229;color:var(--fg);border:1px solid var(--line);bor
 label{color:var(--mut);font-size:12px}
 code{font:12px ui-monospace,Menlo,monospace;background:#1c2229;padding:1px 6px;border-radius:5px}
 </style></head><body><main>
-<h1>UniComm · Post-Quantum MVP</h1>
-<div class="sub">Plain HTTP vs classical TLS vs hybrid <b>X25519MLKEM768</b>, over HTTP/1.1, WebSocket and HTTP/3. Phase 1: post-quantum is always on.</div>
+<h1>UniComm · TLS policy MVP</h1>
+<div class="sub">Configurable TLS policy: <b>hybrid</b> (default, X25519MLKEM768 first with classical fallback), <b>pq-required</b>, <b>cnsa2</b>, <b>classical</b>, over HTTP/1.1, WebSocket and HTTP/3. Every result shows the key exchange and whether it is post-quantum.</div>
 
 <div class="cards">
   <div class="card"><div class="k">This page was loaded over</div><div class="v" id="me">…</div></div>
   <div class="card"><div class="k">Server-side matrix</div><div class="v" id="score">not run</div></div>
   <div class="card"><div class="k">Endpoints</div><div class="v" style="font-size:13px;font-weight:500">
-    <code>:8443</code> PQ https · wss · h3<br><code>:8444</code> classical (demo)<br><code>:8088</code> plain http (demo)</div></div>
+    <code>:8443</code> hybrid https · wss · h3<br><code>:8446</code> pq-required https · wss · h3<br><code>:8445</code> cnsa2 (--profile cnsa2)<br><code>:8444</code> classical (demo)<br><code>:8088</code> plain http (demo)</div></div>
 </div>
 
 <h2>Build your own combination</h2>
 <div class="card">
 <div class="row">
   <label>Protocol <select id="c-proto"><option>https</option><option>wss</option><option>h3</option><option>http</option><option>ws</option></select></label>
-  <label>Port <select id="c-port"><option value="8443">8443 · post-quantum</option><option value="8444">8444 · classical (demo)</option><option value="8088">8088 · plain (demo)</option></select>
+  <label>Port <select id="c-port"><option value="8443">8443 · hybrid</option><option value="8446">8446 · pq-required</option><option value="8445">8445 · cnsa2</option><option value="8444">8444 · classical (demo)</option><option value="8088">8088 · plain (demo)</option></select>
     <input id="c-portx" placeholder="or custom" size="7"></label>
-  <label>Client key exchange <select id="c-kx"><option value="require">require PQ (X25519MLKEM768 only)</option><option value="prefer">prefer PQ (hybrid first, classical fallback)</option><option value="classical">classical only (X25519/P-256)</option></select></label>
+  <label>Client policy <select id="c-kx"><option value="hybrid">hybrid (default: X25519MLKEM768 first, classical fallback)</option><option value="pq-required">pq-required (X25519MLKEM768 only)</option><option value="cnsa2">cnsa2 (MLKEM1024, AES-256, TCP only)</option><option value="classical">classical (X25519/P-256/P-384)</option></select></label>
 </div>
 <div class="row" style="margin-top:10px">
   <label>Path <input id="c-path" value="/" size="10"></label>
   <label>Body / WS message <input id="c-msg" placeholder="(empty = GET)" size="22"></label>
   <button onclick="custom()">Run</button>
 </div>
-<div class="note">Hints: ws/wss use path <code>/ws</code>. http/ws ignore the key-exchange choice. h3 to :8443 with "classical" should be refused.</div>
+<div class="note">Hints: ws/wss use path <code>/ws</code>. http/ws ignore the policy. classical to :8443 connects (post_quantum false); classical to :8446 is refused.</div>
 <table style="margin-top:10px"><thead><tr><th>Combination</th><th>Result</th><th>Key exchange</th><th>Time</th><th>Detail</th></tr></thead><tbody id="ctab"></tbody></table>
 </div>
 
@@ -85,7 +85,7 @@ async function runAll(){ let n=0; for(const c of cases){ if(await runOne(c)) n++
 function brow(id,label){ return '<tr id="b-'+id+'"><td>'+label+'</td><td>'+res(null)+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td></tr>'; }
 function bset(id,pass,kx,proto,det){ const t=document.getElementById('b-'+id).children; t[1].innerHTML=res(pass); t[2].innerHTML=kxTag(kx); t[3].textContent=proto||''; t[4].textContent=det||''; }
 async function browserTests(){
-  const T=[['pq','HTTPS :8443 (fetch)'],['pqws','WSS :8443'],['cl','HTTPS :8444 classical (fetch)'],['plain','Plain http :8088 (fetch)']];
+  const T=[['pq','HTTPS :8443 hybrid (fetch)'],['pqws','WSS :8443 hybrid'],['cl','HTTPS :8444 classical (fetch)'],['plain','Plain http :8088 (fetch)']];
   document.getElementById('btab').innerHTML=T.map(t=>brow(...t)).join('');
   try{ const r=await (await fetch('https://localhost:8443/?t='+Date.now(),{cache:'no-store'})).json(); bset('pq',/MLKEM/.test(r.key_exchange),r.key_exchange,r.protocol, /MLKEM/.test(r.key_exchange)?'your browser negotiated post-quantum':'your browser did not offer ML-KEM'); }catch(e){ bset('pq',false,'-','',e.message); }
   await new Promise(done=>{ try{ const w=new WebSocket('wss://localhost:8443/ws'); let first=null;
@@ -103,7 +103,7 @@ async function custom(){
   document.getElementById('ctab').prepend(tr);
   const q=new URLSearchParams({proto,port,kx,path,msg});
   const r=await (await fetch('/api/custom?'+q)).json();
-  tr.children[1].innerHTML=res(r.ok, r.ok?'CONNECTED':'REFUSED / FAILED');
+  tr.children[1].innerHTML=res(r.ok, r.ok?(r.pq?'CONNECTED · PQ':'CONNECTED · not PQ'):'REFUSED / FAILED');
   tr.children[2].innerHTML=kxTag(r.ok?r.group:'-'); tr.children[3].textContent=r.ms+' ms'; tr.children[4].textContent=r.detail;
 }
 document.addEventListener('change',e=>{ if(e.target.id==='c-proto'){ const p=e.target.value; document.getElementById('c-path').value=(p==='ws'||p==='wss')?'/ws':'/';

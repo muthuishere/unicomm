@@ -22,7 +22,7 @@ Rule: key exchange is urgent. Authentication only has to be PQ before Q-day, but
 | OTLP / Prometheus TLS export | both | A | TLS 1.3 hybrid | — |
 | Public WebPKI certs (ACME) | both | **B, ecosystem** | ECDSA P-384 (never P-256 for new issuance, ADR-0015); MTC when the CA and browsers support it | LE MTC: staging late 2026, prod 2027 |
 | Local / private CA, internal mTLS | both | D, ours | ML-DSA-65 chain offered to native clients that advertise it; ECDSA chain for browsers | selected per handshake from `signature_algorithms` |
-| Container: LB → app | both | A | **mandatory mTLS**, hybrid PQ, `require` (ADR-0010) | no plaintext hop |
+| Container: LB → app | both | A | **mandatory mTLS**, hybrid PQ, `pq-required` recommended (ADR-0010, ADR-0020) | no plaintext hop |
 | SSH tunnel connector | UniComm | B | require mlkem768x25519-sha256 (OpenSSH ≥10 default) | validate the Rust SSH crate |
 | Raw TCP/UDP, IPC (pipes, UDS, stdio) | UniComm | n/a | no crypto. Same-host IPC is protected by OS ACLs; for remote links use `https`/`quic` | never presented as secure |
 | Room / API tokens (JWT) | both | C/D | HMAC (HS256/512) when the verifier holds the secret; **ML-DSA-44/65 (RFC 9964)** or a hybrid Ed25519+ML-DSA for third-party verification | header only; mind the 4 KB cookie limit |
@@ -36,7 +36,7 @@ Classes: **A** = PQ now through vetted libraries · **B** = bound by a peer or t
 ## 3. Layers
 ```mermaid
 flowchart TB
-  APP[App code / SDKs] --> POL[uni-tls: PQ policy require only; profile default / cnsa2]
+  APP[App code / SDKs] --> POL[uni-tls: TLS policy hybrid default / pq-required / cnsa2 / classical]
   POL --> RUSTLS[rustls 0.23 + aws-lc-rs provider\nX25519MLKEM768, opt FIPS]
   RUSTLS --> TCP[HTTPS / WSS / gRPC]
   RUSTLS --> QUIC[quinn: HTTP/3, QUIC, WebTransport]
@@ -47,15 +47,15 @@ flowchart TB
 ```
 
 ## 4. Handshake flows
-- **Browser → UniComm HTTPS:** ClientHello carries an X25519MLKEM768 key share (1,184 B) plus an X25519 share. The server picks the hybrid and returns a ciphertext (1,088 B) with its ECDSA cert. An old client offering only X25519 is rejected: `require` is the only policy (ADR-0014). TLS 1.3 transcript binding prevents a downgrade.
-- **Go SDK → native:** both ends are rustls through the FFI, so `require` is the default on `native` client profiles.
+- **Browser → UniComm HTTPS:** ClientHello carries an X25519MLKEM768 key share (1,184 B) plus an X25519 share. The server picks the hybrid and returns a ciphertext (1,088 B) with its ECDSA cert. An old client offering only X25519 gets X25519 under `hybrid` (reported as not post-quantum) and is rejected with `PQ_REQUIRED` under `pq-required` / `cnsa2` (ADR-0020). TLS 1.3 transcript binding prevents a downgrade.
+- **Go SDK → native:** both ends are rustls through the FFI, so both negotiate the hybrid group under the default `hybrid` policy; set `pq-required` to forbid fallback.
 - **WebRTC:** signaling uses PQ TLS. Media DTLS is PQ only if both sides do DTLS 1.3 with the hybrid. The SFU logs the negotiated group per peer.
 
 ## 5. Config schema (proposed)
 ```toml
 [tls.pq]
-key_exchange = "require"         # mandatory. No prefer, no off: classical-only clients are refused
-groups = ["X25519MLKEM768"]       # mandatory; profile "cnsa2" = ["MLKEM1024"] (ADR-0016)
+policy = "hybrid"                 # default; "pq-required" | "cnsa2" | "classical" (ADR-0020), per listener
+# hybrid groups: X25519MLKEM768, X25519, secp256r1, secp384r1; pq-required: X25519MLKEM768; cnsa2: MLKEM1024
 # groups = ["MLKEM1024"]          # CNSA 2.0 profile, internal links only
 fips = false                      # aws-lc-rs FIPS provider
 warn_on_classical = true          # log + metric when a peer negotiates non-PQ

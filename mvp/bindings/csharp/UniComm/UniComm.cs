@@ -1,4 +1,4 @@
-// UniComm: post-quantum-only HTTPS / HTTP/3 client for .NET (C ABI v2 via LibraryImport).
+// UniComm: HTTPS / HTTP/3 client for .NET with a configurable TLS 1.3 policy (C ABI v2 via LibraryImport).
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -6,7 +6,21 @@ using System.Text.Json.Nodes;
 
 namespace Deemwar.UniComm;
 
-/// <summary>Post-quantum profile. Both are post-quantum; there is no classical option.</summary>
+/// <summary>TLS key-exchange policy. Hybrid (default) prefers post-quantum and falls back to classical.</summary>
+public enum Policy { Hybrid, PqRequired, Cnsa2, Classical }
+
+/// <summary>Wire values for <see cref="Policy"/>.</summary>
+public static class Policies
+{
+    public const string Hybrid = "hybrid", PqRequired = "pq-required", Cnsa2 = "cnsa2", Classical = "classical";
+
+    public static string Wire(this Policy p) => p switch
+    {
+        Policy.PqRequired => PqRequired, Policy.Cnsa2 => Cnsa2, Policy.Classical => Classical, _ => Hybrid,
+    };
+}
+
+/// <summary>Back-compat alias: Default maps to Policy.Hybrid.</summary>
 public enum Profile { Default, Cnsa2 }
 
 /// <summary>Stable error codes.</summary>
@@ -25,38 +39,48 @@ public sealed class UniCommException(string code, string message, string hint = 
 }
 
 public sealed record Response(int Status, IReadOnlyDictionary<string, string> Headers, string Body, string Protocol,
-    string KeyExchange, string Cipher, string Profile)
+    string KeyExchange, string Cipher, string Policy, bool PostQuantum)
 {
-    public bool PostQuantum => true;
+    /// <summary>Same value as Policy (kept for back-compat).</summary>
+    public string Profile => Policy;
     public string Text() => Body;
     public T? Json<T>() => JsonSerializer.Deserialize<T>(Body);
 }
 
-public sealed record VersionInfo(int Abi, string Version, IReadOnlyList<string> Profiles, IReadOnlyDictionary<string, string> KeyExchange);
+public sealed record VersionInfo(int Abi, string Version, IReadOnlyList<string> Policies, string DefaultPolicy,
+    IReadOnlyList<string> Profiles, IReadOnlyDictionary<string, string> KeyExchange);
 
-/// <summary>Holds defaults. new UniCommClient() = default profile, OS trust store, PQ mandatory.</summary>
+/// <summary>Holds defaults. new UniCommClient() = hybrid policy, OS trust store.</summary>
 public sealed class UniCommClient
 {
     public string? CaPath { get; init; }
-    public Profile Profile { get; init; } = Profile.Default;
+    /// <summary>TLS policy for every request (default Hybrid). Override per request via the policy argument.</summary>
+    public Policy Policy { get; init; } = Policy.Hybrid;
+    /// <summary>Back-compat: setting this sets Policy (Default -> Hybrid).</summary>
+    public Profile Profile
+    {
+        get => Policy == Policy.Cnsa2 ? Profile.Cnsa2 : Profile.Default;
+        init => Policy = value == Profile.Cnsa2 ? Policy.Cnsa2 : Policy.Hybrid;
+    }
     public bool Http3 { get; init; }
     public TimeSpan? Timeout { get; init; }
     public IDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
 
     public static UniCommClient Default { get; } = new();
 
-    public Response Get(string url) => Send("GET", url);
-    public Response Post(string url, string body, string contentType = "text/plain") =>
-        Send("POST", url, body, new Dictionary<string, string> { ["content-type"] = contentType });
-    public Task<Response> GetAsync(string url, CancellationToken ct = default) => Task.Run(() => Get(url), ct);
-    public Task<Response> PostAsync(string url, string body, string contentType = "text/plain", CancellationToken ct = default) =>
-        Task.Run(() => Post(url, body, contentType), ct);
+    public Response Get(string url, Policy? policy = null) => Send("GET", url, policy: policy);
+    public Response Post(string url, string body, string contentType = "text/plain", Policy? policy = null) =>
+        Send("POST", url, body, new Dictionary<string, string> { ["content-type"] = contentType }, policy);
+    public Task<Response> GetAsync(string url, CancellationToken ct = default, Policy? policy = null) => Task.Run(() => Get(url, policy), ct);
+    public Task<Response> PostAsync(string url, string body, string contentType = "text/plain", CancellationToken ct = default, Policy? policy = null) =>
+        Task.Run(() => Post(url, body, contentType, policy), ct);
 
-    public Response Send(string method, string url, string? body = null, IDictionary<string, string>? headers = null)
+    public Response Send(string method, string url, string? body = null, IDictionary<string, string>? headers = null,
+        Policy? policy = null)
     {
         if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             throw new UniCommException(ErrorCodes.BadInput, $"url must start with https:// (got {url})",
-                "UniComm only speaks TLS 1.3 with post-quantum key exchange; use an https:// URL");
+                "UniComm only speaks TLS 1.3; use an https:// URL");
         Native.EnsureLoaded();
         var h = new JsonObject();
         foreach (var (k, v) in Headers) h[k] = v;
@@ -64,7 +88,7 @@ public sealed class UniCommClient
         var opts = new JsonObject
         {
             ["url"] = url, ["method"] = method.ToUpperInvariant(), ["headers"] = h, ["http3"] = Http3,
-            ["ca_path"] = CaPath, ["profile"] = Profile == Profile.Cnsa2 ? "cnsa2" : "default",
+            ["ca_path"] = CaPath, ["policy"] = (policy ?? Policy).Wire(),
         };
         if (!string.IsNullOrEmpty(body)) opts["body"] = body;
         if (Timeout is { } t) opts["timeout_ms"] = (long)t.TotalMilliseconds;
@@ -75,15 +99,18 @@ public sealed class UniCommClient
         var hd = new Dictionary<string, string>();
         if (r["headers"] is JsonObject ho) foreach (var (k, v) in ho) hd[k] = v?.ToString() ?? "";
         return new Response((int)r["status"]!, hd, (string?)r["body"] ?? "", (string?)r["protocol"] ?? "",
-            (string?)r["key_exchange"] ?? "", (string?)r["cipher"] ?? "", (string?)r["profile"] ?? "default");
+            (string?)r["key_exchange"] ?? "", (string?)r["cipher"] ?? "",
+            (string?)r["policy"] ?? (string?)r["profile"] ?? Policies.Hybrid, r["post_quantum"]?.GetValue<bool>() ?? false);
     }
 
     public static VersionInfo Version()
     {
         Native.EnsureLoaded();
         var v = JsonNode.Parse(Native.Take(Native.uni_version_json()))!;
+        var profiles = v["profiles"]!.AsArray().Select(x => (string)x!).ToList();
         return new VersionInfo((int)v["abi"]!, (string)v["version"]!,
-            v["profiles"]!.AsArray().Select(x => (string)x!).ToList(),
+            (v["policies"]?.AsArray().Select(x => (string)x!).ToList()) ?? profiles,
+            (string?)v["default_policy"] ?? Policies.Hybrid, profiles,
             v["key_exchange"]!.AsObject().ToDictionary(kv => kv.Key, kv => (string)kv.Value!));
     }
 }

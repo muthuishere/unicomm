@@ -1,6 +1,6 @@
 # ADR-0004: PQ policy: always on, prefer or require, fail closed, never silent
 
-Status: Accepted (owner, 2026-12-03) · Date: 2026-12-03 · `prefer` superseded by ADR-0014
+Status: Accepted (owner, 2026-12-03) · Date: 2026-12-03 · `prefer` superseded by ADR-0014; that amendment superseded by ADR-0020 (configurable policy, `hybrid` default)
 
 ## Context
 OpenSSH 10.1 warns on non-PQ sessions. Owner decision: post-quantum is part of UniComm Secure Web in **Phase 1** with **no turning it down**.
@@ -13,7 +13,7 @@ OpenSSH 10.1 warns on non-PQ sessions. Owner decision: post-quantum is part of U
 ## Consequences
 PQ is part of the security baseline, not a feature.
 
-## Amendment 2026-12-03: post-quantum is mandatory
+## Amendment 2026-12-03: post-quantum is mandatory (superseded by ADR-0020)
 
 Owner decision: "post quantum is mandatory only then we will get traction". `prefer` is removed. Every UniComm listener and client runs `require`: X25519MLKEM768 only (ML-KEM-1024 under the cnsa2 profile). A classical-only peer fails the handshake (TLS handshake_failure / QUIC NoKxGroupsInCommon). There is no fallback and no switch.
 

@@ -1,6 +1,6 @@
 # ADR-0017: C ABI v2 (JSON options, structured errors) and one API shape in every language
 
-Status: Proposed · Date: 2026-12-03 · Extends: the C ABI v1 in `mvp/include/unicomm.h`
+Status: Proposed · Date: 2026-12-03 · Extends: the C ABI v1 in `mvp/include/unicomm.h` · Amended by ADR-0020 (configurable TLS policy, `hybrid` default; request key `policy`, `profile:"default"` kept as an alias)
 
 ## Context
 ABI v1 has `uni_abi_version`, `uni_string_free`, `uni_server_start` and `uni_request(url, mode, ...)`. The `mode` integer must be 0, because PQ is mandatory (ADR-0014). Every new option (profile, CA file, timeout, HTTP/3) would otherwise need a new positional argument in five bindings. The owner's position is that the library's developer experience is the core product. So it needs PQ-mandatory defaults, clear errors, and the same shape in Go, Python, TypeScript, C# and Java.
