@@ -222,6 +222,38 @@ async fn serve_tls_tcp(port: u16, kx: Kx) -> Result<()> {
     }
 }
 
+// ---- local console: plain HTTP on 127.0.0.1 only (random free port 21118-21218, or --ui-port N). UI + an API that makes any request with any policy. ----
+fn local_host(h: &axum::http::HeaderMap) -> bool {
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let name = host.rsplit_once(':').map(|(n, _)| n).unwrap_or(host);
+    matches!(name, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+async fn api_info() -> impl IntoResponse {
+    let ca = std::fs::canonicalize(cert_path("ca.pem")).map(|p| p.display().to_string()).unwrap_or_default();
+    ([(header::CONTENT_TYPE, "application/json")], serde_json::json!({"service": "unicomm-console", "protocol": "HTTP/1.1 (local console, plaintext, 127.0.0.1 only)", "key_exchange": "none", "ca_path": ca, "policies": ["hybrid", "pq-required", "cnsa2", "classical"]}).to_string())
+}
+
+async fn api_request(h: axum::http::HeaderMap, body: String) -> axum::response::Response {
+    // Same options and response as uni_request_json (C ABI v2). Guarded against other websites and DNS rebinding:
+    // Host must be localhost and Content-Type must be application/json (forces a CORS preflight, which we never answer).
+    let json_ct = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map_or(false, |v| v.starts_with("application/json"));
+    if !local_host(&h) || !json_ct {
+        return (axum::http::StatusCode::FORBIDDEN, "local console only: Host must be localhost and Content-Type application/json").into_response();
+    }
+    let v = tokio::task::spawn_blocking(move || crate::ffi::request_value(&body)).await
+        .unwrap_or_else(|e| serde_json::json!({"ok": false, "error_code": "LIBRARY", "error": e.to_string()}));
+    ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response()
+}
+
+async fn serve_console(l: TcpListener) -> Result<()> {
+    let router = Router::new().route("/", get(ui)).route("/ui", get(ui)).route("/api/info", get(api_info))
+        .route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom))
+        .route("/api/request", axum::routing::post(api_request));
+    axum::serve(l, router).await?;
+    Ok(())
+}
+
 async fn serve_plain_http() -> Result<()> {
     // Plain HTTP + ws:// for comparison only. Never enabled by default (ADR-0010).
     let router = Router::new().route("/", get(index)).route("/ws", get(ws))
@@ -298,6 +330,22 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     tasks.push(tokio::spawn(serve_tls_tcp(PQ_REQUIRED_PORT, Kx::Require)));
     tasks.push(tokio::spawn(serve_h3(PQ_REQUIRED_PORT, Kx::Require)));
     println!("  metrics   https://localhost:{DEFAULT_PORT}/metrics");
+    // Console port: --ui-port N, else a random free port in 21118..=21218. --ui-port 0 disables it.
+    let ui_req: Option<u16> = flag("--ui-port").and_then(|p| p.parse().ok());
+    if ui_req != Some(0) {
+        let l = match ui_req {
+            Some(p) => TcpListener::bind(("127.0.0.1", p)).await.map_err(|e| anyhow::anyhow!("--ui-port {p}: {e}"))?,
+            None => {
+                let start = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_nanos() % 101) as u16;
+                let mut got = None;
+                for i in 0..101u16 { if let Ok(l) = TcpListener::bind(("127.0.0.1", 21118 + (start + i) % 101)).await { got = Some(l); break; } }
+                got.ok_or_else(|| anyhow::anyhow!("no free console port in 21118-21218; pass --ui-port N"))?
+            }
+        };
+        let p = l.local_addr()?.port();
+        println!("  console   http://localhost:{p}/  (plain HTTP, 127.0.0.1 only; --ui-port N to pin, 0 disables)");
+        tasks.push(tokio::spawn(serve_console(l)));
+    }
     if cnsa2 {
         println!("  [cnsa2] https+wss :{CNSA2_PORT}  groups {:?}  cipher TLS13_AES_256_GCM_SHA384  cert ML-DSA-87 (P-384 root)", group_names(&provider(Kx::Cnsa2)));
         // No udp/8445: rustls refuses to build a QUIC connection unless TLS13_AES_128_GCM_SHA256 is an enabled

@@ -35,6 +35,25 @@ code{font:12px ui-monospace,Menlo,monospace;background:#1c2229;padding:1px 6px;b
     <code>:8443</code> hybrid https · wss · h3<br><code>:8446</code> pq-required https · wss · h3<br><code>:8445</code> cnsa2 (--profile cnsa2)<br><code>:8444</code> classical (demo)<br><code>:8088</code> plain http (demo)</div></div>
 </div>
 
+<h2>Request any URL (library API)</h2>
+<div class="card">
+<div class="row">
+  <label>Method <select id="q-method"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option><option>HEAD</option></select></label>
+  <label>URL <input id="q-url" value="https://localhost:8443/" size="46"></label>
+  <label>Policy <select id="q-policy"><option>hybrid</option><option>pq-required</option><option>cnsa2</option><option>classical</option></select></label>
+  <label><input type="checkbox" id="q-h3"> HTTP/3</label>
+</div>
+<div class="row" style="margin-top:10px">
+  <label>Headers (JSON) <input id="q-headers" placeholder='{"accept":"application/json"}' size="30"></label>
+  <label>Body <input id="q-body" size="22"></label>
+  <label>CA file <input id="q-ca" size="34" placeholder="(OS trust store only)"></label>
+  <label>Timeout ms <input id="q-timeout" value="10000" size="6"></label>
+  <button onclick="anyReq()">Send</button>
+</div>
+<div class="note">Runs on the server through the same core as the bindings (<code>POST /api/request</code>, options as <code>uni_request_json</code>). Works for any host, for example <code>https://cloudflare.com/cdn-cgi/trace</code>.</div>
+<pre id="q-out" class="det" style="max-width:none;white-space:pre-wrap;margin-top:10px"></pre>
+</div>
+
 <h2>Build your own combination</h2>
 <div class="card">
 <div class="row">
@@ -71,7 +90,9 @@ async function load(){
   cases = await (await fetch('/api/cases')).json();
   document.getElementById('tab').innerHTML = cases.map(c=>'<tr id="r-'+c.id+'"><td>'+esc(c.label)+'</td><td>'+res(null,'idle')+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td></tr>').join('');
   document.getElementById('score').textContent='not run';
-  const me = await (await fetch('/')).json();
+  const console_ = location.protocol==='http:';
+  if(console_){ const i=await (await fetch('/api/info')).json(); if(i.ca_path) document.getElementById('q-ca').value=i.ca_path; }
+  const me = await (await fetch(console_?'/api/info':'/')).json();
   document.getElementById('me').innerHTML = kxTag(me.key_exchange)+' <span style="font-size:13px;color:var(--mut)">'+me.protocol+'</span>';
 }
 async function runOne(c){
@@ -94,6 +115,16 @@ async function browserTests(){
     }catch(e){ bset('pqws',false,'-','',e.message); done(); } });
   try{ const r=await (await fetch('https://localhost:8444/?t='+Date.now(),{cache:'no-store'})).json(); bset('cl',true,r.key_exchange,r.protocol,'classical-only port (demo)'); }catch(e){ bset('cl',false,'-','','not reachable: start with --demo-insecure and accept the cert on :8444'); }
   try{ await fetch('http://localhost:8088/'); bset('plain',false,'none','','plaintext reachable from an https page'); }catch(e){ bset('plain',true,'none','','blocked by the browser (mixed content), expected. See the server-side matrix'); }
+}
+async function anyReq(){
+  const v=id=>document.getElementById(id).value, out=document.getElementById('q-out');
+  const o={url:v('q-url'),method:v('q-method'),policy:v('q-policy'),http3:document.getElementById('q-h3').checked,timeout_ms:+v('q-timeout')||10000};
+  if(v('q-headers')) try{ o.headers=JSON.parse(v('q-headers')); }catch(e){ out.textContent='headers must be JSON'; return; }
+  if(v('q-body')) o.body=v('q-body'); if(v('q-ca')) o.ca_path=v('q-ca');
+  out.textContent='…';
+  if(location.protocol!=='http:'){ out.textContent='open the local console (the http://localhost:211xx/ URL pq-mvp prints at start) for this panel'; return; }
+  const r=await (await fetch('/api/request',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)})).json();
+  out.innerHTML=(r.ok?res(true,r.post_quantum?'OK · PQ':'OK · not PQ')+' '+kxTag(r.key_exchange)+' '+esc(r.protocol||'')+' '+esc(r.cipher||'')+' status '+r.status:res(false,esc(r.error_code||'ERROR')))+'\n\n'+esc(JSON.stringify(r,null,2));
 }
 async function custom(){
   const v=id=>document.getElementById(id).value;
