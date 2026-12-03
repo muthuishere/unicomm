@@ -24,14 +24,10 @@ Every handshake is logged with its group and `post_quantum`, so classical client
 
 Everything is stored in **`~/data/unicerts/`** (`UNICERTS_HOME` overrides): `ca/` holds the local CA, and each cert gets its own `<domain>/` folder with cert.pem (the chain), key.pem (0600) and ca.pem.
 ```sh
-unicerts install [CA.pem]        # trust a CA (default: mvp/certs/ca.pem). See the list below for where.
-unicerts remove  [CA.pem]        # undo, matched by fingerprint
-unicerts status  [CA.pem]
-unicerts generate api.dev.test '*.dev.test' 10.0.0.5 [--out DIR] [--days N]   # issue a P-384 cert into ~/data/unicerts/api.dev.test/, and trust the CA if needed
-unicerts import --cert c.pem --key k.pem [--ca ca.pem [--trust]] [--name DOMAIN]   # bring a cert from anywhere into ~/data/unicerts/<domain>/
-UNICOMM_BUNDLE_PASSPHRASE=… unicerts bundle export DEST [--encrypt] [--include-ca-key]   # DEST = folder or s3://bucket/prefix
-UNICOMM_BUNDLE_PASSPHRASE=… unicerts bundle import SRC [--out DIR] [--name DOMAIN]       # on the target machine
-unicerts list
+unicerts setup            # one step: CA + localhost cert + trust in the OS and every browser
+unicerts remove           # one step: untrust everywhere (--purge also deletes ~/data/unicerts)
+unicerts status
+unicerts help             # the few advanced commands (generate, import, bundle); unicerts agent for AI agents
 ```
 `install` puts the CA in:
 - the OS store: the macOS System keychain, Windows Root, and the Linux anchors on Debian/Ubuntu, Fedora/RHEL and Arch;

@@ -47,12 +47,16 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	var err error
 	switch cmd {
-	case "install":
-		err = install(caArg(args))
+	case "setup", "install":
+		err = setup(args)
 	case "remove", "uninstall":
-		err = remove(caArg(args))
+		err = removeAll(args)
 	case "status":
-		err = status(caArg(args))
+		err = statusAll()
+	case "trust":
+		err = install(caArg(args))
+	case "untrust":
+		err = remove(caArg(args))
 	case "add", "generate", "gen", "new":
 		err = add(args)
 	case "ca":
@@ -78,27 +82,20 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`unicerts: local certificates that your browser and machine trust
+	fmt.Print(`unicerts: local HTTPS that your machine and every browser trust
 
-  install [CA.pem]                       trust a CA (default: mvp/certs/ca.pem)
-  remove  [CA.pem]                       untrust it (matched by fingerprint)
-  status  [CA.pem]                       is it trusted?
-  generate <name|ip>... [--out DIR] [--days N]  built-in generator (alias: add, new): P-384 cert into ~/data/unicerts/<domain>/,
-                                         creating the local CA on first use and trusting it if needed
-  ca init | ca show                      create (no-op if present) / show the local CA in ~/data/unicerts/ca
-  list                                   issued certificates
-  import --cert F --key F [--ca F [--trust]] [--name DOMAIN]   bring a cert/key from anywhere into ~/data/unicerts/<domain>/
-  bundle export DEST [--encrypt] [--include-ca-key]   DEST = folder or s3://bucket/prefix
-  bundle import SRC  [--out DIR] [--name CERT]        SRC = folder or s3://...; --out places one cert set for a server
-  (bundles are compatible with the Rust unicomm CLI; keys are encrypted with UNICOMM_BUNDLE_PASSPHRASE)
+  unicerts setup [domain...]    one step: create the CA, generate a cert (default: localhost 127.0.0.1 ::1),
+                                trust it in the OS and all browsers. Files: ~/data/unicerts/<domain>/
+  unicerts remove [--purge]     one step: untrust everywhere (--purge also deletes ~/data/unicerts)
+  unicerts status               what is trusted and what certs exist
 
-Everything lives in ~/data/unicerts (UNICERTS_HOME overrides): ca/ and one <domain>/ folder per cert.
-install trusts the CA in the OS store (macOS keychain, Windows Root, Linux anchors), NSS (Chrome on Linux, Firefox)
-and Firefox enterprise roots on macOS/Windows. install/remove need sudo (admin on Windows). Restart the browser afterwards.
+More (only if you need them):
+  generate <name|ip>... [--out DIR] [--days N]       another cert
+  import --cert F --key F [--ca F [--trust]] [--name DOMAIN]   bring a cert from anywhere
+  bundle export|import <folder|s3://…> [--encrypt]   move certs between machines (UNICOMM_BUNDLE_PASSPHRASE)
+  trust | untrust [CA.pem]      one specific CA      list | ca show      agent (instructions for AI agents)
 
-  agent                                  print the agent skill (decision table, rules, verify, troubleshooting)
-AI agents: run "unicerts agent" first and follow its rules (never run install/remove without the user's OK,
-never print keys, always --encrypt bundles that leave the machine).
+setup/remove ask for sudo (admin on Windows). Restart the browser afterwards.
 `)
 }
 
@@ -485,7 +482,7 @@ func list() error {
 		fmt.Printf("%-28s %-7s until %s  %s\n", name, state, c.NotAfter.Format("2006-01-02"), strings.Join(sans, " "))
 	}
 	if n == 0 {
-		fmt.Println("no certificates yet in", home(), "(unicerts add <domain> or unicerts import ...)")
+		fmt.Println("no certificates yet in", home(), "(unicerts setup)")
 	}
 	return nil
 }
@@ -539,4 +536,82 @@ func caCmd(args []string) error {
 	}
 	fmt.Printf("%s\n  %s\n  valid until %s, ECDSA P-384, %s\n", ca.Subject.CommonName, path, ca.NotAfter.Format("2006-01-02"), state)
 	return nil
+}
+
+// demoCA is the UniComm demo server's CA when run from the repo (mvp/certs/ca.pem), else "".
+func demoCA() string {
+	for _, c := range []string{"certs/ca.pem", "mvp/certs/ca.pem", "../../certs/ca.pem"} {
+		if _, err := os.Stat(c); err == nil {
+			p, _ := filepath.Abs(c)
+			return p
+		}
+	}
+	return ""
+}
+
+func setup(args []string) error {
+	domains := args
+	if len(domains) == 0 {
+		domains = []string{"localhost", "127.0.0.1", "::1"}
+	}
+	if err := add(domains); err != nil { // creates the CA if needed and trusts it if it is not yet
+		return err
+	}
+	if d := demoCA(); d != "" {
+		if c, _, err := readCert(d); err == nil && !trusted(c) {
+			fmt.Println("also trusting the UniComm demo server CA:")
+			if err := install(d); err != nil {
+				return err
+			}
+		}
+	}
+	fmt.Println("\nsetup done. Restart the browser. Undo everything with: unicerts remove")
+	return nil
+}
+
+func removeAll(args []string) error {
+	purge := len(args) > 0 && args[0] == "--purge"
+	cas := []string{filepath.Join(home(), "ca", "ca.pem")}
+	if d := demoCA(); d != "" {
+		cas = append(cas, d)
+	}
+	for _, p := range cas {
+		c, _, err := readCert(p)
+		if err != nil {
+			continue
+		}
+		if trusted(c) {
+			if err := remove(p); err != nil {
+				return err
+			}
+		} else {
+			nss(false, p, nick(c)) // clean browser stores even if the OS store no longer has it
+		}
+	}
+	if purge {
+		if err := os.RemoveAll(home()); err != nil {
+			return err
+		}
+		fmt.Println("deleted", home())
+	} else {
+		fmt.Println("files kept in", home(), "(unicerts remove --purge deletes them)")
+	}
+	return nil
+}
+
+func statusAll() error {
+	cas := []string{filepath.Join(home(), "ca", "ca.pem")}
+	if d := demoCA(); d != "" {
+		cas = append(cas, d)
+	}
+	for _, p := range cas {
+		if c, _, err := readCert(p); err == nil {
+			s := "NOT trusted"
+			if trusted(c) {
+				s = "trusted"
+			}
+			fmt.Printf("%-12s %s (%s)\n", s, c.Subject.CommonName, p)
+		}
+	}
+	return list()
 }
