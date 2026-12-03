@@ -1,6 +1,6 @@
 # ADR-0013: Compliance profiles (default, fips, cnsa2) and a CBOM
 
-Status: Proposed · Date: 2026-12-03 · Detailed by ADR-0016 (cnsa2) and ADR-0018 (CBOM, live detection)
+Status: Proposed · Date: 2026-12-03 · Detailed by ADR-0016 (cnsa2) and ADR-0018 (CBOM, live detection) · Amended by ADR-0020 (`default` profile is now the `hybrid` policy; PQ strictness is configurable)
 
 ## Context
 US guidance (docs/compliance/us-government-guidance.md): NIST IR 8547 final (deprecate in 2030, disallow in 2035); EO 14412 and OMB M-26-15 (TLS 1.3 by 2030, PQ key establishment by 2030 and signatures by 2031, CBOM); NSA CNSA 2.0 (ML-KEM-1024 only; X25519MLKEM768 not compliant); CISA (buy only PQC-capable web servers).

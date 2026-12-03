@@ -1,6 +1,6 @@
 # ADR-0014: Post-quantum is mandatory: `require` everywhere
 
-Status: Accepted (owner, 2026-12-03) · Date: 2026-12-03 · Supersedes: the `prefer` parts of ADR-0001 and ADR-0004
+Status: Superseded by ADR-0020 (was Accepted, owner, 2026-12-03) · Date: 2026-12-03 · Supersedes: the `prefer` parts of ADR-0001 and ADR-0004
 
 ## Context
 ADR-0001 offered X25519MLKEM768 "first" with a classical fallback, and ADR-0004 allowed `prefer` on public listeners. On 1 Dec 2026 the NSA CSA *Immediate Actions to Push Toward Post-Quantum* (PP-26-4956) told operators to configure products "to exclusively use the approved cryptography profile. Do not leave non-PQC defaults in place", and to remove weaker elliptic-curve options. The 2 Dec ONCD/NSA/CISA joint statement says frontier AI models found weaknesses in some cryptography in use (assessed as not an immediate, widespread threat). Filippo Valsorda reads the advisory as implying that 256-bit curves (P-256, X25519, Ed25519) may be weakened classically. Hybrid ML-KEM still protects key exchange even then. Owner decision: "post quantum is mandatory only then we will get traction".

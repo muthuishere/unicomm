@@ -31,13 +31,13 @@ Researched 2026-12-03 with chrome-agent. **P** = confirmed on the primary .gov p
 | # | NSA requirement | UniComm feature | ADR | Status |
 |---|---|---|---|---|
 | 1 | Inventory crypto use; record algorithms; flag non-CNSA (curves other than P-384/521, EdDSA, DSA, old DH) | `unicomm cbom`: CycloneDX CBOM of the provider, profile, groups and suites per listener, and every cert (algorithm, size, expiry, owner), with HIGH/MEDIUM/LOW findings against CNSA 2.0 | 0018, 0013 | **implemented in MVP 0.2** (in source 2026-12-03): `unicomm cbom [--json] [--scan] [--dir]`, exit 4 on HIGH |
-| 2 | TLS 1.3 with PQC; hybrid per RFC 10024 | TLS 1.3 only; **mandatory X25519MLKEM768** (RFC 10024 0x11EC) on HTTPS/WSS/HTTP/3; classical peers refused | 0014, 0001 | **implemented in MVP 0.2** (:8443 TCP and UDP are require-only) |
-| 2 | Remove weaker EC and deprecated DH options | the default listener offers no X25519/P-256 on its own; `cnsa2` drops X25519 entirely (MLKEM1024 only). Classical groups exist only on the `--demo-insecure` :8444 comparison port | 0014, 0016 | default: **implemented in MVP 0.2**; cnsa2: **partial in MVP 0.2** (in source 2026-12-03): `pq-mvp --profile cnsa2` serves :8445 with MLKEM1024 and TLS13_AES_256_GCM_SHA384 and an ML-DSA-87 leaf. The chain is not yet CNSA 2.0, because the root is P-384 |
+| 2 | TLS 1.3 with PQC; hybrid per RFC 10024 | TLS 1.3; X25519MLKEM768 (RFC 10024 0x11EC) offered first by the default `hybrid` policy on HTTPS/WSS/HTTP/3; `pq-required` per endpoint refuses classical peers | 0020, 0001 | **implemented in MVP 0.2** as require-only; policy per listener (:8443 hybrid, :8446 pq-required) per ADR-0020 is being implemented |
+| 2 | Remove weaker EC and deprecated DH options | `pq-required` offers no X25519/P-256 on its own; `cnsa2` drops X25519 entirely (MLKEM1024 only). The default `hybrid` policy still offers classical groups for interop, so endpoints in scope for this action must set `pq-required` or `cnsa2`. `classical` is explicit opt-in (demo :8444) | 0020, 0016 | default: **implemented in MVP 0.2**; cnsa2: **partial in MVP 0.2** (in source 2026-12-03): `pq-mvp --profile cnsa2` serves :8445 with MLKEM1024 and TLS13_AES_256_GCM_SHA384 and an ML-DSA-87 leaf. The chain is not yet CNSA 2.0, because the root is P-384 |
 | 2 | TLS servers **and load balancers** | the mandatory L4/L7 load balancer terminates or passes TLS 1.3 with the same profile; mTLS gateway to replica | 0011, 0010 | **planned (still to build)** |
 | 3 | PQC CA and roots; base size RSA-3072 or P-384 | local CA root ECDSA **P-384/SHA-384**; ML-DSA-87 root under cnsa2 | 0015 | pq-mvp server CA and leaf: **implemented in MVP 0.2** (in source 2026-12-03) (`PKCS_ECDSA_P384_SHA384`). `unicomm ca init` / `cert issue` / `ca rotate`: **implemented in MVP 0.2** (P-384/SHA-384, verified 2026-12-03); ML-DSA root: planned |
 | 4 | Reissue certs on deprecated algorithms; remove old anchors; track owners | `unicomm cert issue` issues P-384 leaves; `cbom` rates non-CNSA certs (for example P-256, Ed25519, RSA below 3072) as HIGH/MEDIUM findings for reissue; `trust uninstall` removes old anchors | 0015, 0018, 0012 | P-384 leaves: pq-mvp server CA and leaf: **implemented in MVP 0.2** (in source 2026-12-03) (`PKCS_ECDSA_P384_SHA384`). `unicomm ca init` / `cert issue` / `ca rotate`: **implemented in MVP 0.2** (P-384, verified 2026-12-03); weak-cert flagging: **implemented in MVP 0.2** (in source 2026-12-03): `unicomm cbom [--json] [--scan] [--dir]`, exit 4 on HIGH |
 | 4 | Re-sign software, firmware and update packages | **ML-DSA-87** detached signatures on every release artefact (`unicomm sign` / `verify`), plus ECDSA P-384 during the transition | 0019, 0008 | **implemented in MVP 0.2** (in source 2026-12-03): `unicomm sign keygen / sign / verify`; release-pipeline wiring planned |
-| 5 | Exclusively use the approved profile; no non-PQC defaults | there is no `prefer`/`off` in the C ABI or bindings, and `pqcurl --prefer/--classical` now fail with "removed". ABI v1 refuses `mode != 0`, and the ABI v2 JSON has no field that weakens PQ. Classical groups remain only on the `--demo-insecure` comparison ports and UI | 0014, 0017 | v1: **implemented in MVP 0.2**; ABI v2: **implemented in MVP 0.2** (in source 2026-12-03): `uni_request_json` / `uni_version_json` in `src/ffi.rs` and `include/unicomm.h`; all five bindings use them |
+| 5 | Exclusively use the approved profile; no non-PQC defaults | Achieved **per endpoint** by setting `policy` to `pq-required` or `cnsa2` (listener, client or request). The library default `hybrid` is PQ-first but allows classical fallback for interop and reports `post_quantum` on every result, so it alone does not meet "exclusively". `classical` is explicit opt-in only | 0020, 0017 | v1: **implemented in MVP 0.2**; ABI v2: **implemented in MVP 0.2** (in source 2026-12-03): `uni_request_json` / `uni_version_json` in `src/ffi.rs` and `include/unicomm.h`; all five bindings use them |
 | 6 | Live detection of residual weak crypto | per-handshake log line (group, suite, pq) and Prometheus `/metrics` (`unicomm_handshakes_total{group,cipher,proto}`, `unicomm_handshake_refused_total{reason}`) | 0018 | log: **implemented in MVP 0.2** (`[warn]` line on a non-PQ handshake); /metrics: **implemented in MVP 0.2** (in source 2026-12-03): `GET /metrics` with `unicomm_handshakes_total{group,cipher,proto}` and `unicomm_handshake_refused_total{reason}`, plus one JSON log line per handshake |
 | 6 | Isolate non-upgradable systems | classical peers cannot connect at all (fail closed). Legacy systems go behind a gateway that we run | 0014, 0011 | by design |
 
@@ -57,7 +57,7 @@ Default `X25519MLKEM768` is **not** CNSA 2.0 (X25519 is not a CNSA curve, ML-KEM
 | Requirement | Our design | Status |
 |---|---|---|
 | TLS 1.3 (M-26-15, NSA) | TLS 1.3 only, all listeners | **meets** (MVP) |
-| PQ key establishment (EO 14412, IR 8547) | X25519MLKEM768 mandatory, classical refused (ADR-0014) | **meets** for commercial and federal civilian use |
+| PQ key establishment (EO 14412, IR 8547) | `hybrid` (default) offers X25519MLKEM768 first; `pq-required` refuses classical peers (ADR-0020) | **meets** with `pq-required`; `hybrid` meets it for every peer that supports ML-KEM and reports the rest |
 | Hybrid permitted (IR 8547, M-26-15) | hybrid by default | **meets** |
 | CNSA 2.0 for NSS: ML-KEM-1024 only, ML-DSA-87, AES-256, SHA-384 | `cnsa2` profile: MLKEM1024 only, TLS_AES_256_GCM_SHA384, ML-DSA-87 leaf (ADR-0016) | **partial in MVP 0.2**: the KEM, suite and leaf are done (:8445, `--profile cnsa2`). The root is still P-384, so the chain is not yet CNSA 2.0 |
 | FIPS 140-3 validated module | aws-lc-rs FIPS provider (cert #4816) behind a `fips` feature (ADR-0003) | designed, not built |
@@ -67,14 +67,16 @@ Default `X25519MLKEM768` is **not** CNSA 2.0 (X25519 is not a CNSA curve, ML-KEM
 | No quantum-vulnerable algorithms after 2035 | classical-only listeners exist only behind `--demo-insecure`; ECDSA leaf certs are the remaining dependency (until MTC / ML-DSA) | track |
 | Firmware/software signing: LMS/XMSS (CNSA) or ML-DSA/SLH-DSA | ADR-0008 dual signing; add LMS as a CNSA option | track |
 
-## 3. Profiles
-| Profile | Key exchange | Certificates | Ciphers | For |
+## 3. Policies
+| Policy | Key exchange | Certificates | Ciphers | For |
 |---|---|---|---|---|
-| `default` | X25519MLKEM768 only (require everywhere: mandatory, ADR-0014) | ECDSA P-384 (private CA and public where the CA allows; ADR-0015), optional ML-DSA-65 (private) | TLS 1.3 AES-256-GCM / ChaCha20 / AES-128-GCM | commercial, browsers, federal civilian |
+| `hybrid` (default; alias `default`) | X25519MLKEM768 first, then X25519, secp256r1, secp384r1; classical fallback reported (ADR-0020) | ECDSA P-384 (private CA and public where the CA allows; ADR-0015), optional ML-DSA-65 (private) | TLS 1.3 AES-256-GCM / ChaCha20 / AES-128-GCM | commercial, browsers, federal civilian |
+| `pq-required` (or `require_pq: true`) | X25519MLKEM768 (or MLKEM1024) only; classical peers fail with `PQ_REQUIRED` | same as `hybrid` | same as `hybrid` | endpoints that must meet PP-26-4956 action 5 ("exclusively the approved profile") |
+| `classical` | X25519, secp256r1, secp384r1 only; explicit opt-in, never PQ | same | same | legacy interop, benchmarking |
 | `fips` | same, via the aws-lc-rs FIPS module | same | FIPS-approved only | FedRAMP / federal procurement |
 | `cnsa2` | **MLKEM1024 only** (ADR-0016; the CNSA 2.0 TLS draft allows no hybrid) | ML-DSA-87 private chain where the stack allows it, otherwise P-384/SHA-384 (CNSA 1.0 interim) | TLS_AES_256_GCM_SHA384 only | national security systems, defence contractors |
 
-Browsers do not offer MLKEM1024 today, so `cnsa2` is for native↔native and internal links. Public browser endpoints stay on `default`.
+Browsers do not offer MLKEM1024 today, so `cnsa2` is for native↔native and internal links. Public browser endpoints use `hybrid` or `pq-required`.
 
 ## 4. Primary sources
 - EO 14412: https://www.whitehouse.gov/presidential-actions/2026/06/securing-the-nation-against-advanced-cryptographic-attacks/ (title and date confirmed through whitehouse.gov search results; exact URL path to verify)
