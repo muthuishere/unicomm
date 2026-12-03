@@ -54,11 +54,13 @@ The console's **Request any URL** panel sends any method, headers and body to an
 
 ### Certificates so your browser and machine trust localhost
 
+`unicomm-certs` is a small Go app in `mvp/tools/certs`. Build it once: `cd mvp/tools/certs && go build -o ../../target/unicomm-certs .` (Go 1.24+, no dependencies; cross-compile with `GOOS=linux|windows`).
+
 ```sh
-./certs.sh install            # trust the demo CA (mvp/certs/ca.pem): macOS keychain, Linux anchors, Windows Root, NSS/Firefox
-./certs.sh status
-./certs.sh add myapp.test 127.0.0.1 --out ./myapp-certs   # a cert for any local name, from the unicomm CA (~/.unicomm)
-./certs.sh remove             # undo, matched by fingerprint
+unicomm-certs install            # trust the demo CA (mvp/certs/ca.pem): macOS keychain, Linux anchors, Windows Root, NSS/Firefox
+unicomm-certs status
+unicomm-certs add myapp.test 127.0.0.1 --out ./myapp-certs   # a cert for any local name, from the unicomm CA (~/.unicomm)
+unicomm-certs remove             # undo, matched by fingerprint
 ```
 
 Restart the browser after install or remove. Chrome, Edge, Firefox and Safari 26 all negotiate X25519MLKEM768 with the hybrid listener. macOS system curl (LibreSSL) can't, so use `pqcurl` or OpenSSL 3.5+.
@@ -89,9 +91,9 @@ Go, TypeScript, C# and Java have the same shape (`mvp/bindings/README.md`).
 
 ### B. Internal services, staging, service-to-service
 
-1. Create the CA once (`unicomm ca init`) and issue per-service certificates: `./certs.sh add api.internal.example '*.svc.internal' --out ./out`.
+1. Create the CA once (`unicomm ca init`) and issue per-service certificates: `unicomm-certs add api.internal.example '*.svc.internal' --out ./out`.
 2. Move them to the server encrypted: `UNICOMM_BUNDLE_PASSPHRASE=… unicomm bundle export s3://bucket/certs --encrypt`, then `bundle import` on the target. Keep the passphrase in your secret store (`sec`).
-3. Trust the CA only on machines that need it: `./certs.sh install /path/ca.pem`.
+3. Trust the CA only on machines that need it: `unicomm-certs install /path/ca.pem`.
 4. Use **`pq-required`** between your own services, because both ends are yours. Use **`cnsa2`** for US national security system workloads (TCP only; browsers can't do it).
 5. Clients use the bindings with `policy: "pq-required"`. A misconfigured peer then fails loudly with `PQ_REQUIRED` instead of quietly going classical.
 
