@@ -59,7 +59,7 @@ The console's **Request any URL** panel sends any method, headers and body to an
 ```sh
 unicerts install            # trust the demo CA (mvp/certs/ca.pem): macOS keychain, Linux anchors, Windows Root, NSS/Firefox
 unicerts status
-unicerts add myapp.test 127.0.0.1 --out ./myapp-certs   # a cert for any local name, from the unicomm CA (~/.unicomm)
+unicerts add myapp.test 127.0.0.1 --out ./myapp-certs   # a cert for any local name, from the unicomm CA (~/data/unicerts)
 unicerts remove             # undo, matched by fingerprint
 ```
 
