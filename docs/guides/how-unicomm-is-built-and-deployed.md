@@ -31,7 +31,7 @@ The same `Policy` drives the server listeners, the CLI clients, the C ABI and al
               bindings/{go,python,ts,csharp,java}  (same Client / Response / error codes)
 ```
 
-- **One Rust core** (`libunicomm`), exposed as a C ABI (`include/unicomm.h`). Every language binding is a thin loader: Go via purego, Python via ctypes, TypeScript via koffi, C# via LibraryImport, Java via FFM. That is why the error codes and behaviour match across languages.
+- **One Rust core** (crate `unicomm_core`, built as rlib + cdylib), exposed as a C ABI (`include/unicomm.h`). Every language binding is a thin loader: Go via purego, Python via ctypes, TypeScript via koffi, C# via LibraryImport, Java via FFM. That is why the error codes and behaviour match across languages.
 - **Transports:** HTTPS (HTTP/1.1 and HTTP/2 via ALPN), WSS, and HTTP/3 over QUIC (quinn + h3). HTTP/3 reports its group through quinn's `__rustls-post-quantum-test` feature. That is an internal quinn feature, a known risk.
 - **Visibility:** each handshake writes one JSON log line, and `/metrics` serves Prometheus counters `unicomm_handshakes_total{group,cipher,proto,policy,pq}` and `unicomm_handshake_refused_total`. `unicomm cbom` inventories certificates and live endpoints as CycloneDX 1.6, and exits 4 on any HIGH finding.
 
@@ -100,9 +100,9 @@ Go, TypeScript, C# and Java have the same shape (`mvp/bindings/README.md`).
 Build your server's rustls config from UniComm's provider, so it follows the same policy:
 
 ```rust
-let provider = unicomm::provider(unicomm::Policy::Hybrid.kx());
+let provider = unicomm_core::provider(unicomm_core::Policy::Hybrid.kx());
 let cfg = rustls::ServerConfig::builder_with_provider(provider)
-    .with_protocol_versions(unicomm::tls_versions(unicomm::Policy::Hybrid.kx()))?
+    .with_protocol_versions(unicomm_core::tls_versions(unicomm_core::Policy::Hybrid.kx()))?
     .with_no_client_auth().with_single_cert(chain, key)?;
 ```
 
