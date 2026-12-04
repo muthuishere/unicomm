@@ -16,11 +16,31 @@ listener and per request: `hybrid` (DEFAULT: X25519MLKEM768 first, classical fal
 
 Every handshake is logged with its group and `post_quantum`, so classical clients on :8443 are visible. Ports 8088 and 8444 are for side-by-side comparison only and never run by default.
 
+## Local console: plain HTTP, no certificate needed
+`pq-mvp` also starts a console on **http://localhost:<random port 21118-21218>/** (printed at start; `--ui-port N` pins it, `--ui-port 0` turns it off). It binds 127.0.0.1 only. It serves the same UI plus **Request any URL**: method, URL, headers, body, policy, HTTP/3, CA file and timeout, run through the core library (`POST /api/request`, same options and response as `uni_request_json`). It works against any host, for example `https://cloudflare.com/cdn-cgi/trace`. The API refuses a request unless the Host is localhost and the Content-Type is `application/json`, so other websites can't drive it from your browser. ADR-0010 (TLS everywhere) still applies to every service hop; this is a loopback-only developer console.
+
+## Certificates on your machine: `unicerts` (Go CLI, `mvp/tools/unicerts`)
+`unicerts` is the certificate CLI. It is separate from UniComm, the Rust library. Build it with `cd mvp/tools/unicerts && go build -o ../../target/unicerts .` (Go 1.24+, standard library only). Cross-compile it with `GOOS=linux|windows|darwin`.
+
+Everything is stored in **`~/data/unicerts/`** (`UNICERTS_HOME` overrides): `ca/` holds the local CA, and each cert gets its own `<domain>/` folder with cert.pem (the chain), key.pem (0600) and ca.pem.
+```sh
+unicerts setup            # one step: CA + localhost cert + trust in the OS and every browser
+unicerts remove           # one step: untrust everywhere (--purge also deletes ~/data/unicerts)
+unicerts status
+unicerts help             # the few advanced commands (generate, import, bundle); unicerts agent for AI agents
+```
+`install` puts the CA in:
+- the OS store: the macOS System keychain, Windows Root, and the Linux anchors on Debian/Ubuntu, Fedora/RHEL and Arch;
+- NSS, for Chrome/Chromium on Linux and every Firefox profile (needs `certutil`);
+- Firefox enterprise roots on macOS and Windows.
+
+Chrome, Edge and Safari read the OS store. It needs sudo (admin on Windows). Restart the browser afterwards. Bundles use the same format as the Rust `unicomm bundle`, so they can be read across tools.
+
 ## UI: https://localhost:8443/ui
 - **Build your own combination:** choose protocol (https / wss / h3 / http / ws), port (8443 hybrid / 8446 pq-required / 8445 cnsa2 / 8444 classical / 8088 plain / any), and client policy (hybrid / pq-required / cnsa2 / classical). The server runs that exact combination and shows the negotiated group, time and response.
 - **Server-side matrix:** the 22 standard cases (`probe::CASES`), with a Run all button.
 - **Your browser → server:** what your own browser negotiates (Chrome/Edge/Firefox/Safari 26 show X25519MLKEM768).
-- **First time (once):** the server creates a local CA (`certs/ca.pem`, like mkcert) and a localhost cert signed by it. Trust the CA once with `./trust.sh` (it needs sudo and changes only your System keychain). Then quit and reopen the browser. Undo: `sudo security delete-certificate -c "UniComm PQ MVP Local CA" /Library/Keychains/System.keychain`.
+- **First time (once):** the server creates a local CA (`certs/ca.pem`, like mkcert) and a localhost cert signed by it. Trust it with `unicerts install` (sudo; macOS keychain, Linux anchors, Windows Root, plus NSS/Firefox when `certutil` exists), then restart the browser. Undo: `unicerts remove`. Check: `unicerts status`.
 - If Chrome shows ERR_INVALID_HTTP_RESPONSE from an older run, clear its cached HTTP/3 hint at chrome://net-internals/#sockets → "Flush socket pools", or restart Chrome.
 - APIs: `/api/cases`, `/api/run/{id}`, `/api/custom?proto=&port=&kx=&path=&msg=`.
 

@@ -188,6 +188,9 @@ pub fn parse_opts(json: &str) -> Result<Req, UniErr> {
     Ok(Req { url, uri, method, headers, body, h3, ca, profile, timeout: Duration::from_millis(timeout_ms) })
 }
 
+/// For the local console: same as uni_request_json, as a JSON value (errors included).
+pub fn request_value(opts: &str) -> serde_json::Value { match request_json(opts) { Ok(v) => v, Err(e) => e.to_json() } }
+
 fn request_json(opts: &str) -> Result<serde_json::Value, UniErr> {
     let r = parse_opts(opts)?;
     let ms = r.timeout.as_millis();
