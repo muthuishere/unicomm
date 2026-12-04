@@ -91,7 +91,10 @@ const BADGE={yes:['pass','PQ compliant'],cnsa:['pqt','PQ compliant · CNSA 2.0']
 const why=id=>{const i=INFO[id]; if(!i) return ''; const b=BADGE[i[1]]; return '<div class="note" style="margin-top:3px">'+esc(i[0])+' <span class="tag '+b[0]+'" style="font-size:11px">'+b[1]+'</span></div>';};
 async function load(){
   cases = await (await fetch('/api/cases')).json();
-  document.getElementById('tab').innerHTML = cases.map(c=>'<tr id="r-'+c.id+'"><td style="max-width:420px"><b>'+esc(c.label)+'</b>'+why(c.id)+'</td><td>'+res(null,'idle')+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td></tr>').join('');
+  const GROUP=id=>/^plain/.test(id)?'Plain (no TLS)':/^classic-(https|wss)$/.test(id)?'HTTPS / WSS (classical TLS)':id==='classic-h3'?'HTTP/3 (classical QUIC)':'Post-quantum';
+  const ORDER=['Plain (no TLS)','HTTPS / WSS (classical TLS)','HTTP/3 (classical QUIC)','Post-quantum'];
+  const row=c=>'<tr id="r-'+c.id+'"><td style="max-width:420px"><b>'+esc(c.label)+'</b>'+why(c.id)+'</td><td>'+res(null,'idle')+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td></tr>';
+  document.getElementById('tab').innerHTML = ORDER.map(g=>{const cs=cases.filter(c=>GROUP(c.id)===g); return cs.length?'<tr><th colspan="5" style="background:#1c2229;color:var(--fg);font-size:13px">'+g+' <span style="color:var(--mut);font-weight:400">('+cs.length+')</span></th></tr>'+cs.map(row).join(''):'';}).join('');
   document.getElementById('score').textContent='not run';
   const console_ = location.protocol==='http:';
   if(console_){ const i=await (await fetch('/api/info')).json(); if(i.ca_path) document.getElementById('q-ca').value=i.ca_path; }
@@ -105,7 +108,7 @@ async function runOne(c){
   tr.children[2].innerHTML=kxTag(r.ok?r.group:'-'); tr.children[3].textContent=r.ms+' ms'; tr.children[4].textContent=r.detail;
   return r.pass;
 }
-async function runAll(){ let n=0; for(const c of cases){ if(await runOne(c)) n++; document.getElementById('score').textContent=n+' / '+cases.length+' pass'; } }
+async function runAll(){ let n=0; const ids=[...document.querySelectorAll('#tab tr[id^="r-"]')].map(t=>t.id.slice(2)); for(const c of ids.map(id=>cases.find(x=>x.id===id))){ if(await runOne(c)) n++; document.getElementById('score').textContent=n+' / '+cases.length+' pass'; } }
 function brow(id,label){ return '<tr id="b-'+id+'"><td>'+label+'</td><td>'+res(null)+'</td><td>'+kxTag()+'</td><td></td><td class="det"></td></tr>'; }
 function bset(id,pass,kx,proto,det){ const t=document.getElementById('b-'+id).children; t[1].innerHTML=res(pass); t[2].innerHTML=kxTag(kx); t[3].textContent=proto||''; t[4].textContent=det||''; }
 async function browserTests(){
