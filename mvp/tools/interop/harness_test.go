@@ -7,7 +7,9 @@
 //
 //	cd mvp && cargo build --release
 //	cd mvp/tools/interop && go test -count=1 -v ./...
-//	INTEROP_REPORT=../../../docs/interop-matrix.md go test -count=1 ./...   # also regenerates the matrix
+//	# regenerate docs/interop-matrix.md (run the Rust half first, the Go run embeds its section):
+//	cd mvp && INTEROP_RUST_REPORT=target/interop-rust.md cargo test --release --test downgrade -- --test-threads=1
+//	cd mvp/tools/interop && INTEROP_RUST_SECTION=../../target/interop-rust.md INTEROP_REPORT=../../../docs/interop-matrix.md go test -count=1 ./...
 package interop
 
 import (
@@ -533,7 +535,7 @@ func renderReport() string {
 		"What the rows show (all measured in this run):\n\n" +
 		"- pq-required and cnsa2 fail closed. A classical-only client (Go, curl, OpenSSL, rustls, raw ClientHello) gets a fatal alert handshake_failure and the server logs reason no_shared_group; a TLS 1.2-only client gets protocol_version; no row completed a handshake on a classical group.\n" +
 		"- HelloRetryRequest cannot be abused to land on a classical group: a client offering [x25519, X25519MLKEM768] with only an x25519 share is sent an HRR selecting X25519MLKEM768 (curl, OpenSSL 3.6/4.1, rustls via handshake_kind, raw hello) and finishes post-quantum; a hostile client that answers the HRR with another x25519 share gets alert illegal_parameter; a compliant retry gets a ServerHello on X25519MLKEM768. Go crypto/tls cannot exercise this path (it ignores CurvePreferences order).\n" +
-		"- A pq-required UniComm client offers only X25519MLKEM768 (and cnsa2 only MLKEM1024), so there is no classical group to strip it down to. Forged servers (HRR to an unoffered x25519, ServerHello selecting x25519, TLS 1.2 with the DOWNGRD sentinel) are refused with TLS_HANDSHAKE, TLS_HANDSHAKE and PQ_REQUIRED respectively.\n" +
+		"- A pq-required UniComm client offers only X25519MLKEM768 (and cnsa2 only MLKEM1024), so there is no classical group to strip it down to. Forged servers (HRR to an unoffered x25519, ServerHello selecting x25519) are refused with TLS_HANDSHAKE; a forged TLS 1.2 ServerHello is refused by pq-required with PQ_REQUIRED because it never offers TLS 1.2. The RFC 8446 downgrade sentinel is tested on a hybrid client (which does offer TLS 1.3): the forged TLS 1.2 ServerHello carrying DOWNGRD is refused with TLS_HANDSHAKE (rustls: AttemptedDowngradeToTls12WhenTls13IsSupported, alert illegal_parameter), while the identical message without the sentinel is accepted and the client waits for the rest of the handshake until it times out (control). An earlier version of the forged message echoed the client's TLS 1.3 compatibility session id and was refused for that reason instead; the control caught it and the message was fixed.\n" +
 		"- Error codes: PQ_REQUIRED comes from the CLIENT when a PQ-requiring policy meets a server that has no PQ group or no TLS 1.3 (alert handshake_failure, insufficient_security or protocol_version). A classical client refused by a PQ server gets TLS_HANDSHAKE, not PQ_REQUIRED, because its own policy does not require PQ. A forged server that tries to pick classical gets TLS_HANDSHAKE (a protocol violation), not PQ_REQUIRED. The server itself reports refusals only as handshake_refused logs and unicomm_handshake_refused_total counters, never as these codes.\n" +
 		"- Policy hybrid is NOT downgrade prevention by design: it accepts an x25519-only client (no HRR to PQ is forced) and TLS 1.2 over TCP, and reports post_quantum=false. Use pq-required where downgrade must be impossible.\n" +
 		"- cnsa2 interop: OpenSSL 3.6.5 and 4.1.1 and Go (" + runtime.Version() + ") complete MLKEM1024 with the ML-DSA-87 leaf; Go's result is toolchain dependent and not asserted. The default groups of curl, Go and OpenSSL do not include pure MLKEM1024, so those are refused by cnsa2, as intended.\n\n" +

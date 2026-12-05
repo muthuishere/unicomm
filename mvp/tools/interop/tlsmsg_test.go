@@ -343,6 +343,7 @@ func parseServerHello(b []byte) (r srvResp) {
 //	kind "hrr-x25519": HelloRetryRequest selecting x25519 (a group the client never offered)
 //	kind "sh-x25519":  ServerHello selecting x25519 (classical) although the client offered ML-KEM only
 //	kind "sh-tls12":   ServerHello for TLS 1.2 (no supported_versions) with the RFC 8446 downgrade sentinel
+//	kind "sh-tls12-plain": the same without the sentinel (control: proves the sentinel is what triggers the refusal)
 func hostileServerHello(kind string, sessionID []byte) []byte {
 	rnd := make([]byte, 32)
 	rand.Read(rnd)
@@ -358,6 +359,14 @@ func hostileServerHello(kind string, sessionID []byte) []byte {
 	case "sh-tls12":
 		suite = 0xc02c
 		copy(rnd[24:], []byte("DOWNGRD\x01"))
+	case "sh-tls12-plain": // same TLS 1.2 ServerHello WITHOUT the sentinel: a control
+		suite = 0xc02c
+	}
+	if strings.HasPrefix(kind, "sh-tls12") {
+		// a real TLS 1.2 server answers with its own session id; echoing the client's TLS 1.3 compatibility id is itself
+		// a protocol violation in rustls and would make this row pass for the wrong reason
+		sessionID = make([]byte, 32)
+		rand.Read(sessionID)
 	}
 	body := append(ver, rnd...)
 	body = append(body, vec8(sessionID)...)

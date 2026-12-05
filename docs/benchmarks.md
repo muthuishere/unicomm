@@ -17,6 +17,7 @@ No servers or certs to set up: the tool creates a throwaway P-384 CA, leaf and M
 
 - Key exchange is the only variable for the three clean rows: client and server both offer exactly one group (X25519, X25519MLKEM768 or MLKEM1024), TLS 1.3 only, so there is no negotiation and no HelloRetryRequest. Same P-384 ECDSA leaf + CA chain for all three. Same cipher: server order picks TLS13_AES_256_GCM_SHA384 (read from the client on TCP; quinn does not expose it on QUIC, so there it is inferred from the identical provider and server order).
 - Every handshake is a full handshake: client resumption disabled, server sends no tickets and keeps no session storage. Each sample is a fresh connection.
+- CPU note: client CPU per handshake covers the whole client loop iteration (TCP connect, handshake, the 8-byte request and the read to EOF that orders the teardown), not only the handshake; it is the same loop for every row, so differences between rows are still the key exchange, but the absolute client number is larger than the handshake alone.
 - Latency = client wall time of the TLS handshake (TCP: after TCP connect; QUIC: the whole `connect()`), one connection at a time. p50/p90/p99 are nearest-rank over all samples pooled across rounds (5 rounds x 1000, after 100 warm-up handshakes per config per round, configs interleaved within a round).
 - Server runs as a separate process; client CPU and server CPU come from getrusage (user+sys) of the respective process, server CPU divided by the server's own count of completed handshakes (CPU used since it announced readiness, so startup is excluded).
 - Bytes on the wire: TCP = TLS bytes the client wrote and read at the socket until the handshake finished (no TCP/IP headers, no TCP handshake). QUIC = quinn UDP payload bytes at handshake completion, including Initial padding to 1200 B and ACK datagrams.
@@ -94,7 +95,7 @@ Latency p50 / p99 in ms, run 1 then run 2:
 | quic | hybrid X25519MLKEM768 | 0.460 / 0.534 | 0.457 / 0.514 |
 | quic | MLKEM1024 (P-384 cert) | 0.464 / 0.509 | 0.467 / 0.499 |
 
-CPU per handshake in run 2 (client / server, us): tcp classical 321 / 135, hybrid 334 / 145, MLKEM1024 308 / 131, cnsa2 246 / 165; quic classical 311 / 230, hybrid 339 / 239, MLKEM1024 336 / 239. Bytes were identical to run 1 except QUIC server->client, which varies by a few hundred bytes with ACK timing (median reported). The full run-2 output is not reproduced here; it is one command away.
+CPU per handshake in run 2 (client / server, us): tcp classical 321 / 135, hybrid 334 / 145, MLKEM1024 308 / 131, cnsa2 246 / 165; quic classical 311 / 230, hybrid 339 / 239, MLKEM1024 336 / 239. Bytes in run 2 (median per row): client->server identical to run 1 on every row; server->client differs by 1 to 4 bytes (for example classical TCP 1305 vs 1304 B, hybrid QUIC 2666 vs 2664 B), which is the variable length of DER-encoded ECDSA signatures and ACK timing; every delta vs classical is within 5 B of run 1. The full run-2 output is not reproduced here; it is one command away.
 
 ## What the numbers say (derived from the tables above)
 
@@ -113,7 +114,7 @@ The per-round p50 ranges in the latency table do not overlap between classical a
 
 cnsa2 as shipped sends about +10 KB (11681 B total on TCP): the MLKEM1024 share/ciphertext (+3072 B) plus the ML-DSA-87 public key in the leaf certificate and the ML-DSA-87 CertificateVerify signature, which are several kilobytes each. Its p50 latency here is lower than the P-384 rows. That is measured, not explained: a plausible cause is that ML-DSA-87 verification is cheaper than the P-384 ECDSA verifications it replaces in this aws-lc build (client CPU is lower: 246 vs 297 us), while the server pays more to sign (166 vs 134 us); this was not isolated. Do not read it as "post-quantum is faster".
 
-Bulk throughput after the handshake is the same AES-256-GCM record layer for every key exchange. TCP loopback medians sit in a 4653 to 4876 MiB/s band (within about 5%); QUIC medians 347 to 401 MiB/s with single-run dips (231, 288) that coincide with other processes on the machine. Key exchange does not change throughput; QUIC is roughly 12x slower than TCP here because quinn runs the packet crypto and UDP I/O in user space with no GSO on macOS.
+Bulk throughput after the handshake is the same AES-256-GCM record layer for every key exchange. TCP loopback medians sit in a 4653 to 4876 MiB/s band (within about 5%); QUIC medians 347 to 401 MiB/s with single-run dips (231, 288) that coincide with other processes on the machine. Key exchange does not change throughput. QUIC is roughly 12x slower than TCP here; a likely reason is that quinn runs packet protection and UDP I/O in user space without GSO on macOS, but that cause was not isolated.
 
 ## What was and was not measured
 

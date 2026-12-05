@@ -73,12 +73,16 @@ fn client_cfg(g: Group, certs: &str, alpn: &[u8]) -> Result<Arc<ClientConfig>> {
     Ok(Arc::new(cfg))
 }
 
+#[cfg(unix)]
 fn cpu_us() -> u64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
     let t = |v: libc::timeval| v.tv_sec as u64 * 1_000_000 + v.tv_usec as u64;
     t(ru.ru_utime) + t(ru.ru_stime)
 }
+/// Windows: CPU time is not measured (the CPU columns read 0); latency, bytes and throughput still work.
+#[cfg(not(unix))]
+fn cpu_us() -> u64 { 0 }
 
 // ---------------- server process ----------------
 async fn serve(t: Transport, g: Group, certs: String) -> Result<()> {

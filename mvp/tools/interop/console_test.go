@@ -124,7 +124,9 @@ func TestUniCommClientCodes(t *testing.T) {
 		{"pq-required", "downgrade: Go server, TLS 1.2 only", false, "go-tls12", "PQ_REQUIRED"},
 		{"pq-required", "hostile server: HelloRetryRequest selecting x25519 (never offered)", false, "hostile:hrr-x25519", "TLS_HANDSHAKE"},
 		{"pq-required", "hostile server: ServerHello selecting x25519 (classical)", false, "hostile:sh-x25519", "TLS_HANDSHAKE"},
-		{"pq-required", "hostile server: TLS 1.2 ServerHello with the downgrade sentinel", false, "hostile:sh-tls12", "PQ_REQUIRED"},
+		{"pq-required", "hostile server: TLS 1.2 ServerHello (pq-required never offers TLS 1.2: refused for the version, the sentinel itself is tested on the hybrid rows below)", false, "hostile:sh-tls12", "PQ_REQUIRED"},
+		{"hybrid", "hostile server: TLS 1.2 ServerHello with the DOWNGRD sentinel (hybrid client offers TLS 1.3, so the sentinel must trigger)", false, "hostile:sh-tls12", "TLS_HANDSHAKE"},
+		{"hybrid", "control: same forged TLS 1.2 ServerHello WITHOUT the sentinel is accepted (client waits for the rest, then times out)", false, "hostile:sh-tls12-plain", "TIMEOUT"},
 		{"hybrid", "", false, "8446", "ok:pq"},
 		{"hybrid", "", false, "8443", "ok:pq"},
 		{"hybrid", "classical fallback allowed by design", false, "8444", "ok:classical"},
@@ -164,7 +166,11 @@ func TestUniCommClientCodes(t *testing.T) {
 		default:
 			addr = "127.0.0.1:" + c.target
 		}
-		opts := map[string]any{"url": "https://" + addr + "/", "policy": c.policy, "ca_path": caFile, "timeout_ms": 8000}
+		timeout := 8000
+		if strings.HasSuffix(c.target, "plain") {
+			timeout = 2500
+		}
+		opts := map[string]any{"url": "https://" + addr + "/", "policy": c.policy, "ca_path": caFile, "timeout_ms": timeout}
 		if c.h3 {
 			opts["http3"] = true
 		}
@@ -214,7 +220,7 @@ func TestUniCommClientCodes(t *testing.T) {
 		}
 		tgt := map[string]string{"8443": "hybrid :8443", "8444": "classical :8444 (demo)", "8445": "cnsa2 :8445", "8446": "pq-required :8446",
 			"go-tls13-classical": "Go server (TLS 1.3, X25519 only)", "go-tls12": "Go server (TLS 1.2 only)",
-			"hostile:hrr-x25519": "forged server (HRR to x25519)", "hostile:sh-x25519": "forged server (ServerHello x25519)", "hostile:sh-tls12": "forged server (TLS 1.2 + downgrade sentinel)"}[c.target]
+			"hostile:hrr-x25519": "forged server (HRR to x25519)", "hostile:sh-x25519": "forged server (ServerHello x25519)", "hostile:sh-tls12": "forged server (TLS 1.2 + downgrade sentinel)", "hostile:sh-tls12-plain": "forged server (TLS 1.2, no sentinel)"}[c.target]
 		record(t, row{Group: grpCodes, Client: "UniComm client, policy " + c.policy, Target: tgt, Scenario: scen, Want: strings.ReplaceAll(c.want, "|", " or "), Got: got, Pass: pass,
 			Evidence: fmt.Sprintf("request: %s\nresponse: %s%s\nserver: %s", mustJSON(opts), trim(raw, 700), extra, evSummary(evs))})
 	}
