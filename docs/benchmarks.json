@@ -1,0 +1,297 @@
+{
+  "meta": {
+    "bulk_mib": 512,
+    "cpu": "Apple M5 Pro",
+    "git": "bb610c5",
+    "iters_per_round": 1000,
+    "ncpu": "18",
+    "os": "Darwin 25.4.0 arm64",
+    "power": "Now drawing from 'AC Power'",
+    "rounds": 5,
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "warmup": 100,
+    "when_utc": "2026-12-05 17:10:26"
+  },
+  "rows": [
+    {
+      "cipher": "TLS13_AES_256_GCM_SHA384",
+      "group": "classical",
+      "max_ms": 7.678083,
+      "mean_ms": 0.3715333566,
+      "n": 5000,
+      "p50_ms": 0.369167,
+      "p50_per_round_ms": [
+        0.354125,
+        0.377584,
+        0.369,
+        0.372625,
+        0.37075
+      ],
+      "p90_ms": 0.387958,
+      "p99_ms": 0.416042,
+      "transport": "tcp"
+    },
+    {
+      "cipher": "TLS13_AES_256_GCM_SHA384",
+      "group": "hybrid",
+      "max_ms": 12.274667,
+      "mean_ms": 0.4020343116,
+      "n": 5000,
+      "p50_ms": 0.398875,
+      "p50_per_round_ms": [
+        0.390667,
+        0.39975,
+        0.398834,
+        0.401417,
+        0.400166
+      ],
+      "p90_ms": 0.417375,
+      "p99_ms": 0.442084,
+      "transport": "tcp"
+    },
+    {
+      "cipher": "TLS13_AES_256_GCM_SHA384",
+      "group": "mlkem1024",
+      "max_ms": 9.385125,
+      "mean_ms": 0.3821979384,
+      "n": 5000,
+      "p50_ms": 0.377541,
+      "p50_per_round_ms": [
+        0.381334,
+        0.373583,
+        0.374167,
+        0.379917,
+        0.377916
+      ],
+      "p90_ms": 0.4025,
+      "p99_ms": 0.432291,
+      "transport": "tcp"
+    },
+    {
+      "cipher": "TLS13_AES_256_GCM_SHA384",
+      "group": "cnsa2",
+      "max_ms": 3.631333,
+      "mean_ms": 0.3471919902,
+      "n": 5000,
+      "p50_ms": 0.336,
+      "p50_per_round_ms": [
+        0.357958,
+        0.343708,
+        0.325542,
+        0.325625,
+        0.32825
+      ],
+      "p90_ms": 0.402667,
+      "p99_ms": 0.485875,
+      "transport": "tcp"
+    },
+    {
+      "cipher": "not exposed by quinn (same provider and server order as TCP)",
+      "group": "classical",
+      "max_ms": 0.56325,
+      "mean_ms": 0.4252589282,
+      "n": 5000,
+      "p50_ms": 0.419291,
+      "p50_per_round_ms": [
+        0.448208,
+        0.420125,
+        0.414416,
+        0.414166,
+        0.416167
+      ],
+      "p90_ms": 0.455208,
+      "p99_ms": 0.493833,
+      "transport": "quic"
+    },
+    {
+      "cipher": "not exposed by quinn (same provider and server order as TCP)",
+      "group": "hybrid",
+      "max_ms": 0.79125,
+      "mean_ms": 0.464282762,
+      "n": 5000,
+      "p50_ms": 0.459625,
+      "p50_per_round_ms": [
+        0.483167,
+        0.455042,
+        0.4565,
+        0.454041,
+        0.456875
+      ],
+      "p90_ms": 0.494084,
+      "p99_ms": 0.533791,
+      "transport": "quic"
+    },
+    {
+      "cipher": "not exposed by quinn (same provider and server order as TCP)",
+      "group": "mlkem1024",
+      "max_ms": 0.618959,
+      "mean_ms": 0.4633112038,
+      "n": 5000,
+      "p50_ms": 0.463959,
+      "p50_per_round_ms": [
+        0.4555,
+        0.465375,
+        0.466208,
+        0.466292,
+        0.4625
+      ],
+      "p90_ms": 0.484125,
+      "p99_ms": 0.508584,
+      "transport": "quic"
+    },
+    {
+      "bytes_c2s": 324.0,
+      "bytes_s2c": 1304.0,
+      "group": "classical",
+      "transport": "tcp"
+    },
+    {
+      "bytes_c2s": 1508.0,
+      "bytes_s2c": 2392.0,
+      "group": "hybrid",
+      "transport": "tcp"
+    },
+    {
+      "bytes_c2s": 1860.0,
+      "bytes_s2c": 2840.0,
+      "group": "mlkem1024",
+      "transport": "tcp"
+    },
+    {
+      "bytes_c2s": 1822.0,
+      "bytes_s2c": 9859.0,
+      "group": "cnsa2",
+      "transport": "tcp"
+    },
+    {
+      "bytes_c2s": 3864.0,
+      "bytes_s2c": 1527.0,
+      "group": "classical",
+      "transport": "quic"
+    },
+    {
+      "bytes_c2s": 5064.0,
+      "bytes_s2c": 2664.0,
+      "group": "hybrid",
+      "transport": "quic"
+    },
+    {
+      "bytes_c2s": 5064.0,
+      "bytes_s2c": 3246.0,
+      "group": "mlkem1024",
+      "transport": "quic"
+    },
+    {
+      "client_cpu_us_per_hs": 297.241,
+      "group": "classical",
+      "server_cpu_us_per_hs": 134.34545454545454,
+      "transport": "tcp"
+    },
+    {
+      "client_cpu_us_per_hs": 316.917,
+      "group": "hybrid",
+      "server_cpu_us_per_hs": 144.34636363636363,
+      "transport": "tcp"
+    },
+    {
+      "client_cpu_us_per_hs": 311.702,
+      "group": "mlkem1024",
+      "server_cpu_us_per_hs": 131.59181818181818,
+      "transport": "tcp"
+    },
+    {
+      "client_cpu_us_per_hs": 245.923,
+      "group": "cnsa2",
+      "server_cpu_us_per_hs": 165.57,
+      "transport": "tcp"
+    },
+    {
+      "client_cpu_us_per_hs": 313.231,
+      "group": "classical",
+      "server_cpu_us_per_hs": 232.28025477707007,
+      "transport": "quic"
+    },
+    {
+      "client_cpu_us_per_hs": 340.063,
+      "group": "hybrid",
+      "server_cpu_us_per_hs": 239.37488626023656,
+      "transport": "quic"
+    },
+    {
+      "client_cpu_us_per_hs": 336.714,
+      "group": "mlkem1024",
+      "server_cpu_us_per_hs": 237.3557779799818,
+      "transport": "quic"
+    },
+    {
+      "bulk_mib_s_median": 4876.480742901364,
+      "bulk_mib_s_runs": [
+        4618.642520884677,
+        4876.480742901364,
+        4895.067581714142
+      ],
+      "group": "classical",
+      "transport": "tcp"
+    },
+    {
+      "bulk_mib_s_median": 4769.245816430611,
+      "bulk_mib_s_runs": [
+        4769.245816430611,
+        4903.038487645521,
+        4600.589614080888
+      ],
+      "group": "hybrid",
+      "transport": "tcp"
+    },
+    {
+      "bulk_mib_s_median": 4679.627577688764,
+      "bulk_mib_s_runs": [
+        4598.007352932196,
+        4684.315728881907,
+        4679.627577688764
+      ],
+      "group": "mlkem1024",
+      "transport": "tcp"
+    },
+    {
+      "bulk_mib_s_median": 4652.717866967309,
+      "bulk_mib_s_runs": [
+        4655.931652378322,
+        4652.717866967309,
+        4634.480261594686
+      ],
+      "group": "cnsa2",
+      "transport": "tcp"
+    },
+    {
+      "bulk_mib_s_median": 346.98452572696266,
+      "bulk_mib_s_runs": [
+        346.98452572696266,
+        351.2494767471876,
+        230.84353700090512
+      ],
+      "group": "classical",
+      "transport": "quic"
+    },
+    {
+      "bulk_mib_s_median": 400.92386075476435,
+      "bulk_mib_s_runs": [
+        288.2231365518278,
+        400.92386075476435,
+        404.9861412793268
+      ],
+      "group": "hybrid",
+      "transport": "quic"
+    },
+    {
+      "bulk_mib_s_median": 389.8060637709001,
+      "bulk_mib_s_runs": [
+        389.8060637709001,
+        401.36534770722983,
+        373.76031068825824
+      ],
+      "group": "mlkem1024",
+      "transport": "quic"
+    }
+  ]
+}
