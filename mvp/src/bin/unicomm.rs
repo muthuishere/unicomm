@@ -243,6 +243,7 @@ fn verify_chain(dir: &Path) -> Result<()> {
 
 // ---------- trust store, per OS ----------
 fn run(dry: bool, sudo: bool, args: &[&str]) -> Result<bool> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut v: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     #[cfg(unix)]
     if sudo && !is_root() { v.insert(0, "sudo".into()); }
