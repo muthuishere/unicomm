@@ -5,6 +5,9 @@
 //! ABI v2 adds uni_request_json and uni_version_json (JSON in, JSON out). v1 functions keep working.
 //! TLS policy is configurable per request: "hybrid" (default), "pq-required", "cnsa2", "classical" (see lib.rs Policy).
 //! Every result reports key_exchange and post_quantum; PQ_REQUIRED is returned only when the policy demands PQ.
+// The exported functions are C ABI entry points: callers are C, Go, C#, Python, Java, so an `unsafe` marker means nothing
+// to them. Each one null-checks its pointers (see cstr and out_json) instead.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 use crate::*;
 use bytes::Buf;
 use rustls::pki_types::ServerName;

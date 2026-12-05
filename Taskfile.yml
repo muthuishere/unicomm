@@ -4,6 +4,11 @@ tasks:
   build:
     dir: mvp
     cmds: [cargo build --release]
+  # Rust + Go half of check, no Python/Node/.NET/Java; the same script CI runs (.github/workflows/ci.yml).
+  # Refuses to run if a demo port is taken, and stops only the server it started.
+  check-core:
+    dir: mvp
+    cmds: [bash ci/check.sh]
   check:
     deps: [build]
     dir: mvp

@@ -64,7 +64,7 @@ P-256 is not used for new certificates (ADR-0015). Policies are described in ADR
 ## Status
 | Item | Status |
 |---|---|
-| Server matrix over HTTPS / WSS / HTTP/3 (plain, classical, post-quantum; classical clients refused on the strict port) | verified (14-case server matrix); policy-per-listener matrix being updated for ADR-0020 |
+| Server matrix over HTTPS / WSS / HTTP/3 (plain, classical, post-quantum; classical clients refused on the strict port) | verified (22-case server matrix); policy-per-listener matrix being updated for ADR-0020 |
 | C ABI v2 and 5 bindings, same shape and error codes | verified (30 checks) |
 | `cnsa2` profile over HTTPS | verified |
 | CBOM generation and live scan | verified |
@@ -72,11 +72,11 @@ P-256 is not used for new certificates (ADR-0015). Policies are described in ADR
 | Interop with browsers, OpenSSL 3.5+, Cloudflare | checked ad hoc, no interop lab |
 | Performance | unverified, no benchmarks |
 | Security | unverified, no independent audit |
-| Windows build | planned (does not build yet) |
+| Windows build | builds (cross-built from macOS and native on a GitHub Windows runner); matrix, Go demo and cbom pass there; other bindings, unicerts and install scripts untested on Windows |
 | Load balancer, mTLS to replicas | planned |
 
 ## Roadmap
-1. Windows build.
+1. Windows: run the remaining binding suites, unicerts and the install scripts.
 2. Load balancer (ADR-0011) and mTLS behind it (ADR-0010).
 3. Interop matrix against browsers, OpenSSL, Go, BoringSSL and CDNs.
 4. Benchmarks: hybrid vs classical, full and resumed handshakes.
