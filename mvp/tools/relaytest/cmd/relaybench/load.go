@@ -149,3 +149,16 @@ func closedLoop(cl *http.Client, workers int, dur time.Duration, mk func() *http
 	wg.Wait()
 	return col.done(time.Since(start))
 }
+
+// sequential sends n requests one after another from one visitor (nothing queues, nothing competes): the cleanest view
+// of what one more hop costs.
+func sequential(cl *http.Client, n int, mk func() *http.Request) *sample {
+	col := newCollector(n)
+	start := time.Now()
+	for range n {
+		t0 := time.Now()
+		code, b, err := do(cl, mk())
+		col.add(time.Since(t0), code, b, err)
+	}
+	return col.done(time.Since(start))
+}

@@ -21,6 +21,7 @@ import (
 // instance is one running relay (or service) ready for n shops.
 type instance struct {
 	ShopURL  string
+	Metrics  string // GET url of the relay's own Prometheus text with a pre-shop added-latency histogram ("" = none)
 	PID      int
 	KeysFile string // "" = every shop uses the shared key bench-key
 	Prefix   string
@@ -52,7 +53,7 @@ func (b *benchTB) close() {
 	}
 }
 
-func startRelayProc(bin string) func(n int) (*instance, error) {
+func startRelayProc(bin string, selfMetrics bool) func(n int) (*instance, error) {
 	return func(n int) (inst *instance, err error) {
 		tb := &benchTB{}
 		defer func() {
@@ -72,7 +73,11 @@ func startRelayProc(bin string) func(n int) (*instance, error) {
 		tb.Cleanup(func() { os.RemoveAll(dir) })
 		kf := harness.WriteKeys(dir, keys)
 		r := harness.StartRelay(tb, bin, harness.RelayOpts{KeysFile: kf})
-		return &instance{ShopURL: r.ShopURL(), PID: r.PID(), KeysFile: "", Prefix: "s", Stop: tb.close,
+		metrics := ""
+		if selfMetrics {
+			metrics = r.FwdURL() + "/metrics"
+		}
+		return &instance{ShopURL: r.ShopURL(), Metrics: metrics, PID: r.PID(), KeysFile: "", Prefix: "s", Stop: tb.close,
 			Req: func(shop int, ip, method, path string, body io.Reader) *http.Request {
 				req, _ := http.NewRequest(method, r.FwdURL()+path, body)
 				req.Header.Set("X-Relay-Name", shopName(shop))
@@ -91,6 +96,8 @@ type scaleResult struct {
 	RSS0, RSSIdle, RSSAfter int // relay RSS, KiB
 	ShopsRSS                int
 	Direct, Via             *sample
+	UDirect, UVia           *sample // unloaded: one visitor, one request at a time
+	SelfReported            string  // the relay's own added-latency histogram (pre-shop leg), when it has one
 	TDirect, TVia           *sample
 	BigDirect, BigVia       *sample
 	CPUPerReq               time.Duration
@@ -213,9 +220,17 @@ func runScale(t *target, n int, cfg config) (*scaleResult, error) {
 			return req
 		}
 	}
-	// warm up both paths (connections, JIT-ish caches), results discarded
+	// warm up both paths (connections, caches), results discarded
 	openLoop(cl, cfg.rate, cfg.workers, 2*time.Second, via(path))
 	openLoop(cl, cfg.rate, cfg.workers, 2*time.Second, dir(path))
+	// unloaded first, on a quiet machine: one visitor, one request in flight, paths interleaved
+	fmt.Fprintf(os.Stderr, "  unloaded (1 visitor), %d x %d requests per path\n", 3, cfg.seqN)
+	sequential(cl, 2000, via(path))
+	sequential(cl, 2000, dir(path))
+	for range 3 {
+		res.UDirect = merge(res.UDirect, sequential(cl, cfg.seqN, dir(path)))
+		res.UVia = merge(res.UVia, sequential(cl, cfg.seqN, via(path)))
+	}
 	for round := range 2 {
 		fmt.Fprintf(os.Stderr, "  latency round %d: direct, then via relay @ %.0f rps\n", round+1, cfg.rate)
 		res.Direct = merge(res.Direct, openLoop(cl, cfg.rate, cfg.workers, cfg.round, dir(path)))
@@ -234,6 +249,9 @@ func runScale(t *target, n int, cfg config) (*scaleResult, error) {
 		res.BigVia = closedLoop(cl, 32, cfg.tputDur, via(big))
 	}
 	res.RSSAfter = rssKB(inst.PID)
+	if inst.Metrics != "" {
+		res.SelfReported = scrapeAdded(inst.Metrics)
+	}
 	return res, nil
 }
 
@@ -259,11 +277,10 @@ func fd(d time.Duration) string {
 
 func delta(a, b time.Duration) string {
 	d := a - b
-	sign := "+"
 	if d < 0 {
-		sign, d = "-", -d
+		return "<0 (noise)"
 	}
-	return sign + fd(d)
+	return "+" + fd(d)
 }
 
 func mb(x int) string { return fmt.Sprintf("%.0f MiB", float64(x)/1024) }
@@ -291,13 +308,33 @@ func report(rs []*scaleResult, cfg config, targets []*target, loadNote string) s
 	w("- Relay-added latency = latency through the relay minus latency of the SAME handler served directly, at the same offered rate (open loop at %.0f req/s, latency measured from the scheduled send time so a stalled path is charged for its queueing; 2 rounds of %s per path, interleaved, 2 s warm-up discarded). Percentiles of the two paths are subtracted; they are not per-request differences.", cfg.rate, cfg.round)
 	w("- RSS is `ps -o rss` of the relay process only; CPU is the relay's cputime delta over the throughput run divided by requests.")
 	w("")
-	w("## Relay-added latency (%s response, %.0f req/s offered)", fmtBytes(cfg.respSize), cfg.rate)
+	w("## Relay-added latency, unloaded (1 visitor, 1 request in flight, %s response)", fmtBytes(cfg.respSize))
+	w("")
+	w("The cleanest measure of what one more hop costs: nothing queues and nothing competes, the two paths are interleaved (3 rounds of %d requests per path) so machine drift hits both alike. Added = percentile via relay minus the same percentile direct (distributions, not per-request differences); a negative difference is shown as noise.", cfg.seqN)
+	w("")
+	w("| Relay | Shops | Direct p50 / p99 / p99.9 | Via relay p50 / p99 / p99.9 | **Added** p50 / p99 / p99.9 | Samples per path | Errors direct / via |")
+	w("|---|---:|---|---|---|---:|---|")
+	for _, r := range rs {
+		if r.Err != "" || r.UVia == nil {
+			if r.Err != "" {
+				w("| %s | %d | failed: %s | | | | |", r.Target.Label, r.Shops, r.Err)
+			}
+			continue
+		}
+		d, v := r.UDirect, r.UVia
+		w("| %s | %d | %s / %s / %s | %s / %s / %s | **%s / %s / %s** | %d | %s / %s |", r.Target.Label, r.Shops,
+			fd(d.pct(.5)), fd(d.pct(.99)), fd(d.pct(.999)), fd(v.pct(.5)), fd(v.pct(.99)), fd(v.pct(.999)),
+			delta(v.pct(.5), d.pct(.5)), delta(v.pct(.99), d.pct(.99)), delta(v.pct(.999), d.pct(.999)), v.N, errs(d), errs(v))
+	}
+	w("")
+	w("## Relay-added latency under load (%.0f req/s offered, %d visitors, %s response)", cfg.rate, cfg.workers, fmtBytes(cfg.respSize))
+	w("")
+	w("Open loop, so queueing is charged. Treat the tail columns with care: at this rate the load generator, the shop clients and the relay share one machine, and the DIRECT path's own p99.9 is several milliseconds from scheduler and GC jitter, which is larger than any relay hop. A tail difference that is negative or smaller than that jitter is noise, not a result; p50 is the stable number here.")
 	w("")
 	w("| Relay | Shops | Direct p50 / p99 / p99.9 | Via relay p50 / p99 / p99.9 | **Added** p50 / p99 / p99.9 | Samples via | Errors direct / via |")
 	w("|---|---:|---|---|---|---:|---|")
 	for _, r := range rs {
 		if r.Err != "" || r.Via == nil {
-			w("| %s | %d | failed: %s | | | | |", r.Target.Label, r.Shops, r.Err)
 			continue
 		}
 		d, v := r.Direct, r.Via
@@ -306,6 +343,26 @@ func report(rs []*scaleResult, cfg config, targets []*target, loadNote string) s
 			delta(v.pct(.5), d.pct(.5)), delta(v.pct(.99), d.pct(.99)), delta(v.pct(.999), d.pct(.999)), v.N, errs(d), errs(v))
 	}
 	w("")
+	haveSelf := false
+	for _, r := range rs {
+		if r.SelfReported != "" {
+			haveSelf = true
+		}
+	}
+	if haveSelf {
+		w("## Relay's own added-latency histogram (pre-shop leg)")
+		w("")
+		w("What the Rust relay reports about itself (`unicomm_relay_added_latency_seconds`: lookup, limits, stream open, rewrite and write, up to the moment the shop can see the request; the response leg is not included). Bucket upper bounds, over every request the relay served in that run (warm-up and load included).")
+		w("")
+		w("| Relay | Shops | p50 / p99 / p99.9 |")
+		w("|---|---:|---|")
+		for _, r := range rs {
+			if r.SelfReported != "" {
+				w("| %s | %d | %s |", r.Target.Label, r.Shops, r.SelfReported)
+			}
+		}
+		w("")
+	}
 	w("## Idle shop sessions: connect time and memory")
 	w("")
 	w("| Relay | Shops | Online | Connect time | Relay RSS empty | Relay RSS with N idle shops | Per shop | Relay RSS after load | Shop clients process RSS |")
@@ -337,6 +394,17 @@ func report(rs []*scaleResult, cfg config, targets []*target, loadNote string) s
 		row("1 MiB", r.BigDirect, r.BigVia, 32, "-")
 	}
 	w("")
+	if cfg.lsRev != "" {
+		w("## Findings and notes")
+		w("")
+		w("**Go linkservice, connecting many shops at once.** Built from the read-only source at `%s`; Postgres 17 in a throwaway container, links seeded by SQL, `LINKS_TURNSTILE=off`, loopback trusted for `CF-Connecting-IP`. The service is a moving target (its relay code changed while this tool was being written); numbers describe that revision only.", cfg.lsRev)
+		w("")
+		w("- With the library-default Postgres pool (pgxpool default max(4, NumCPU), 18 here), 100 shops connecting within about two seconds left only 51 online, the rest stuck in the websocket handshake (reproduced twice; one run was left 8 minutes with no recovery). A goroutine dump of the stuck service showed 0%% CPU, 18 idle Postgres connections held, 24 goroutines waiting in `pgxpool.Acquire` at `api/offline.go:443` (`drain`) and 15 in `Store.Queued` (`store/offline.go:94`). Reading the code: `drain` acquires a pool connection for its advisory lock and, while holding it, calls `Store.Queued`, which needs a second pool connection (background context, no timeout); a drain is started on every shop connect. When as many drains run at once as the pool has connections, none can proceed. The bench therefore runs the main linkservice rows with `pool_max_conns=200` and Postgres `max_connections=1000`; the default-pool row above is the evidence.")
+		w("- Even with the larger pool, 10,000 shops did not all connect: see the 10,000-shop linkservice row (not diagnosed further).")
+		w("- By reading `drainLoop`: every connected shop runs `HasQueued` against Postgres every 30 s (`DrainEvery`), about 333 queries/s of idle load at 10,000 shops. Not measured here.")
+		w("- The linkservice also does a Postgres lookup per visitor request (`LinkByName`), part of its relay path by design, so its rows are not a pure data-plane comparison. The Go reference relay row is the like-for-like Go data plane (same ReverseProxy-over-yamux forwarding, no database).")
+		w("")
+	}
 	return b.String()
 }
 

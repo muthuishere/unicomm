@@ -25,6 +25,8 @@ type config struct {
 	tputDur  time.Duration
 	tputAt   int // the scale that also runs the throughput scenarios
 	respSize int
+	seqN     int
+	lsRev    string // linkservice source revision, when it ran
 }
 
 func main() {
@@ -44,10 +46,11 @@ func main() {
 		tput     = flag.Duration("tput", 8*time.Second, "length of each throughput run")
 		tputAt   = flag.Int("tput-at", 1000, "shop count for the throughput runs")
 		size     = flag.Int("size", 1024, "response bytes for the latency runs")
+		seqN     = flag.Int("seq", 10000, "requests per round per path in the unloaded (1 visitor) scenario")
 		waitRust = flag.Duration("wait-rust", 0, "poll this long for -relay-bin to appear")
 	)
 	flag.Parse()
-	cfg := config{rate: *rate, workers: *workers, round: *round, tputDur: *tput, tputAt: *tputAt, respSize: *size}
+	cfg := config{seqN: *seqN, rate: *rate, workers: *workers, round: *round, tputDur: *tput, tputAt: *tputAt, respSize: *size}
 	for _, s := range strings.Split(*scales, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil {
@@ -58,13 +61,13 @@ func main() {
 	var targets []*target
 	if !*noRef {
 		bin := buildRef()
-		targets = append(targets, &target{Label: "Go reference relay (refrelay)", Short: "refrelay", start: startRelayProc(bin)})
+		targets = append(targets, &target{Label: "Go reference relay (refrelay)", Short: "refrelay", start: startRelayProc(bin, false)})
 	}
 	if *rustBin != "" {
 		deadline := time.Now().Add(*waitRust)
 		for {
 			if st, err := os.Stat(*rustBin); err == nil && !st.IsDir() {
-				targets = append(targets, &target{Label: "Rust unicomm-relay", Short: "unicomm-relay", start: startRelayProc(*rustBin), bin: *rustBin})
+				targets = append(targets, &target{Label: "Rust unicomm-relay", Short: "unicomm-relay", start: startRelayProc(*rustBin, true), bin: *rustBin})
 				break
 			}
 			if time.Now().After(deadline) {
@@ -75,6 +78,12 @@ func main() {
 		}
 	}
 	if *lsDir != "" {
+		if out, err := exec.Command("git", "-C", *lsDir, "log", "-1", "--format=%h %s").Output(); err == nil {
+			cfg.lsRev = strings.TrimSpace(string(out))
+			if st, _ := exec.Command("git", "-C", *lsDir, "status", "--short", "--", ".").Output(); len(strings.TrimSpace(string(st))) > 0 {
+				cfg.lsRev += " (working tree had uncommitted changes)"
+			}
+		}
 		ls, err := newLinkservice(*lsDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "note: linkservice target skipped: %v\n", err)

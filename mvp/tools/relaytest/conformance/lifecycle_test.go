@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -78,6 +79,32 @@ func TestHoldExpiresShopOffline(t *testing.T) {
 	}
 }
 
+// 30 s per request: a shop that never answers is cut off by the relay at about 30 s (any 5xx; Go: 504).
+func TestRequestTimeout30s(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes 30 s")
+	}
+	t.Parallel()
+	r := startRelay(t)
+	shop := harness.NewShop()
+	startShop(t, r, name, key, shop.Handler())
+	t0 := time.Now()
+	res, err := r.Visit(httpClient(), name, "GET", "/chat?sleep=40000", nil, nil)
+	d := time.Since(t0)
+	if err == nil {
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		if res.StatusCode < 500 {
+			t.Errorf("a request the shop sat on for 40 s ended %d, want a 5xx at about 30 s", res.StatusCode)
+		}
+	}
+	if d < 28*time.Second || d > 34*time.Second {
+		t.Errorf("request cut after %s, want about 30 s", d)
+	}
+	// the relay keeps serving
+	visitEcho(t, r, httpClient(), "GET", "/chat", nil, nil)
+}
+
 // The relay (yamux client, keepalive on) pings the shop; a shop that answers stays connected.
 func TestKeepalivePings(t *testing.T) {
 	if testing.Short() {
@@ -99,12 +126,19 @@ func TestKeepalivePings(t *testing.T) {
 	}
 }
 
-// A shop that stops answering pings is dropped by the relay (keepalive 30 s + write timeout 10 s).
+// A shop that stops answering pings is dropped by the relay, so a vanished shop (NAT timeout, doze) does not stay
+// "online" forever. The Go relay (yamux keepalive 30 s + 10 s write timeout) notices in about 40 s; the contract only
+// says "keepalive on", so anything within RELAY_DEAD_SHOP_WAIT (default 90 s, under the 2 min redial-hold window) passes.
+// The shop stops READING (so neither yamux pings nor websocket pings are answered); we look after the wait.
 func TestKeepaliveDetectsDeadShop(t *testing.T) {
 	if testing.Short() {
-		t.Skip("takes 50 s")
+		t.Skip("takes 90 s")
 	}
 	t.Parallel()
+	wait := 90 * time.Second
+	if v, err := time.ParseDuration(os.Getenv("RELAY_DEAD_SHOP_WAIT")); err == nil {
+		wait = v
+	}
 	r := startRelay(t)
 	rs, _, err := rawDial(t, r, name, key, nil)
 	if err != nil {
@@ -112,12 +146,12 @@ func TestKeepaliveDetectsDeadShop(t *testing.T) {
 	}
 	defer rs.Close()
 	rs.Freeze()
-	time.Sleep(50 * time.Second)
+	time.Sleep(wait)
 	rs.Thaw()
 	select {
 	case <-rs.Sess.CloseChan():
 	case <-time.After(3 * time.Second):
-		t.Fatal("relay kept a shop that did not answer keepalive pings for 50 s")
+		t.Fatalf("relay kept a shop that did not answer keepalive pings for %s", wait)
 	}
 }
 
