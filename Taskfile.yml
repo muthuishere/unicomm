@@ -1,6 +1,28 @@
 version: "3"
 # task check: build + full local test suite. Needs cargo, go, python3, node 24, dotnet 10, java 22+.
 tasks:
+  # Relay conformance + bench (pure Go, CGO off). Always runs the suite against the Go reference relay (proves the
+  # suite); then against the Rust unicomm-relay if RELAY_BIN (default mvp/target/release/unicomm-relay) exists.
+  # RELAY_SHORT=1 skips the 15 s / 35 s / 50 s cases. RELAY_REQUIRE_RUST=1 makes a missing Rust binary an error.
+  relay-conformance:
+    dir: mvp/tools/relaytest
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go vet ./...
+      - sh -c 'go test ./conformance -count=1 -timeout 10m $([ -n "$RELAY_SHORT" ] && echo -short) -v 2>&1 | grep -E "^(---|FAIL|ok|PASS|relay under test)"'
+      - |
+        sh -c 'BIN="${RELAY_BIN:-{{.TASKFILE_DIR}}/mvp/target/release/unicomm-relay}"
+        if [ -x "$BIN" ]; then
+          RELAY_BIN="$BIN" go test ./conformance -count=1 -timeout 10m $([ -n "$RELAY_SHORT" ] && echo -short) -v 2>&1 | grep -E "^(---|FAIL|ok|PASS|relay under test)"; test "${PIPESTATUS:-0}" = 0
+        elif [ -n "$RELAY_REQUIRE_RUST" ]; then echo "no Rust relay at $BIN"; exit 1
+        else echo "no Rust relay at $BIN yet: reference relay only"; fi'
+  relay-bench:
+    dir: mvp/tools/relaytest
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go run ./cmd/relaybench -out {{.TASKFILE_DIR}}/docs/relay-bench.md {{.CLI_ARGS}}
   build:
     dir: mvp
     cmds: [cargo build --release]
