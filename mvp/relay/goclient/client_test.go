@@ -82,6 +82,28 @@ func TestHybridIsPostQuantumAndServes(t *testing.T) {
 	}
 }
 
+func TestHeartbeatKeepsServing(t *testing.T) {
+	sessions := make(chan *yamux.Session, 1)
+	srv, pool := fakeRelay(t, nil, sessions)
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go Run(ctx, Config{
+		URL: "wss" + strings.TrimPrefix(srv.URL, "https") + "/v1/relay", Name: "shop", AppKey: func() string { return "k1" },
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ok") }),
+		TLS:     &tls.Config{RootCAs: pool}, Heartbeat: true, HeartbeatIdle: 20 * time.Millisecond, HeartbeatBusy: 10 * time.Millisecond,
+	})
+	s := <-sessions
+	time.Sleep(300 * time.Millisecond) // ~15+ idle pings and then busy ones
+	if out := get(t, s, "/"); !strings.Contains(out, "ok") {
+		t.Fatalf("bad response after heartbeats: %q", out)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := s.Ping(); err != nil {
+		t.Fatalf("session unhealthy: %v", err)
+	}
+}
+
 func TestPQRequiredRefusesClassicalServer(t *testing.T) {
 	sessions := make(chan *yamux.Session, 1)
 	srv, pool := fakeRelay(t, []tls.CurveID{tls.X25519}, sessions)

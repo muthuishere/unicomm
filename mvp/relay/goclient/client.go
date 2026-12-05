@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -36,10 +37,42 @@ type Config struct {
 	Policy     Policy        // default Hybrid
 	TLS        *tls.Config   // optional base (RootCAs for tests); policy fields are applied over it
 	MaxBackoff time.Duration // default 60 s
+	// Heartbeat sends a tiny yamux ping on a fixed schedule, without waiting for the pong: every
+	// HeartbeatIdle (default 2 s) and every HeartbeatBusy (default 1 s) for 2 min after a visitor
+	// request. Keeps the phone radio awake (Wi-Fi power save holds inbound frames until the phone
+	// transmits). Off unless Heartbeat is true.
+	Heartbeat                    bool
+	HeartbeatIdle, HeartbeatBusy time.Duration
 	// OnConnect is called with the negotiated key exchange once the websocket is up.
 	OnConnect func(keyExchange string, postQuantum bool)
 	// OnState is called with "connecting", "online", "offline", "stopped" and the last error.
 	OnState func(state string, err error)
+
+	lastReq *atomic.Int64
+}
+
+func (c Config) heartbeat(ctx context.Context, sess *yamux.Session) {
+	idle, busy := c.HeartbeatIdle, c.HeartbeatBusy
+	if idle <= 0 {
+		idle = 2 * time.Second
+	}
+	if busy <= 0 {
+		busy = time.Second
+	}
+	for {
+		iv := idle
+		if t := c.lastReq.Load(); t != 0 && time.Since(time.Unix(0, t)) < 2*time.Minute {
+			iv = busy
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-sess.CloseChan():
+			return
+		case <-time.After(iv):
+			go sess.Ping() // fixed schedule: never wait for the pong
+		}
+	}
 }
 
 // Run dials and serves until ctx ends or the service refuses the link. Backoff 1 s doubling to
@@ -57,7 +90,13 @@ func Run(ctx context.Context, cfg Config) error {
 		base.MinVersion, base.CurvePreferences = tc.MinVersion, tc.CurvePreferences
 		tc = base
 	}
-	srv := &http.Server{Handler: cfg.Handler, ReadHeaderTimeout: 30 * time.Second}
+	var lastReq atomic.Int64
+	h := cfg.Handler
+	srv := &http.Server{ReadHeaderTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastReq.Store(time.Now().UnixNano())
+		h.ServeHTTP(w, r)
+	})}
+	cfg.lastReq = &lastReq
 	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: tc, ForceAttemptHTTP2: false, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}}}
 	state := func(s string, e error) {
 		if cfg.OnState != nil {
@@ -152,6 +191,9 @@ func serveOnce(ctx context.Context, cfg Config, hc *http.Client, srv *http.Serve
 		case <-sess.CloseChan():
 		}
 	}()
+	if cfg.Heartbeat {
+		go cfg.heartbeat(ctx, sess)
+	}
 	err = srv.Serve(&listener{sess})
 	sess.Close()
 	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) || errors.Is(err, yamux.ErrSessionShutdown) {
