@@ -25,7 +25,8 @@ pub fn log(event: &str, fields: serde_json::Value) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let mut v = serde_json::json!({"ts": ts as u64, "event": event, "service": "unicomm-relay"});
     if let (Some(o), Some(f)) = (v.as_object_mut(), fields.as_object()) { for (k, x) in f { o.insert(k.clone(), x.clone()); } }
-    println!("{v}");
+    // never panic on a closed stdout (println! would): a log line is not worth a session
+    let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), format!("{v}\n").as_bytes());
 }
 
 /// Names are DNS labels: lowercase letters, digits, hyphen, 1 to 63.
@@ -122,7 +123,7 @@ async fn handle(mut req: Request<Incoming>, st: Arc<State>) -> Resp {
     tokio::spawn(async move {
         let Ok(up) = on_upgrade.await else { return };
         let cfg = WebSocketConfig::default()
-            .read_buffer_size(16 * 1024) // 10k idle shops: the 128 KiB default would be 1.2 GB
+            .read_buffer_size(4 * 1024) // 10k idle shops: the 128 KiB default would be 1.2 GB
             .write_buffer_size(0)        // WsIo flushes one message at a time
             .max_write_buffer_size(1 << 20)
             .max_message_size(Some(4 << 20))

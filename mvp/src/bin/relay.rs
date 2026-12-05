@@ -107,14 +107,13 @@ async fn main() -> Result<()> {
     cfg.recheck = Duration::from_secs(a.recheck_secs);
     let r = relay::start(cfg).await?;
     // One JSON line, stable: tools read the bound addresses from it (port 0 picks free ports).
-    println!("{}", serde_json::json!({
-        "event": "ready", "service": "unicomm-relay",
+    relay::shop::log("ready", serde_json::json!({
         "shop": r.shop_addr.to_string(), "scheme": if a.plain { "ws" } else { "wss" }, "policy": policy.name(),
         "forward": r.forward_addr, "zone": a.zone,
     }));
 
     wait_for_signal().await;
-    println!("{}", serde_json::json!({"event": "draining", "service": "unicomm-relay", "grace_secs": a.drain_secs}));
+    relay::shop::log("draining", serde_json::json!({"grace_secs": a.drain_secs}));
     r.shutdown(Duration::from_secs(a.drain_secs)).await;
     Ok(())
 }

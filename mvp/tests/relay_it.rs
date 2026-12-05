@@ -422,7 +422,9 @@ async fn big_bodies_stream_intact_both_ways() {
     let r = start(|_| {}).await;
     let _s = shop(&r, "rosa").await;
     let n = 8 * 1024 * 1024;
+    let t = Instant::now();
     let rep = get(&r, "rosa", &format!("/img/big?n={n}")).await;
+    println!("8 MiB response through the relay in {:?} ({:.0} MiB/s)", t.elapsed(), 8.0 / t.elapsed().as_secs_f64());
     assert_eq!(rep.body.unwrap(), Bytes::from(pattern(n)), "content-length response");
     let rep = get(&r, "rosa", &format!("/img/chunked?n={n}")).await;
     assert_eq!(rep.body.unwrap(), Bytes::from(pattern(n)), "chunked response");
@@ -681,6 +683,76 @@ async fn tls_pq_required_refuses_classical_shops() {
     c.policy = unicomm_core::Policy::Cnsa2;
     assert!(relay::start(c).await.is_err(), "only hybrid and pq-required are offered");
 }
+
+// ---------- footprint ----------
+
+/// RELAY_IDLE_N idle shop sessions against the real binary in another process; prints its RSS per session.
+/// Run: ulimit -n 40000; RELAY_IDLE_N=10000 [RELAY_IDLE_TLS=1] cargo test --release --test relay_it idle_sessions_footprint -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore]
+async fn idle_sessions_footprint() {
+    let n: usize = std::env::var("RELAY_IDLE_N").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+    let tls = std::env::var("RELAY_IDLE_TLS").is_ok();
+    let dir = std::env::temp_dir().join(format!("relay-idle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let keys: serde_json::Map<String, serde_json::Value> = (0..n).map(|i| (format!("s{i}"), format!("k{i}").into())).collect();
+    std::fs::write(dir.join("keys.json"), serde_json::Value::Object(keys).to_string()).unwrap();
+    let mut args = vec!["--listen", "127.0.0.1:0", "--forward-listen", "127.0.0.1:0", "--keys-file", dir.join("keys.json").to_str().unwrap().to_string().leak() as &str, "--ping-secs", "25"];
+    let cd = dir.join("certs");
+    if tls { args.extend(["--cert-dir", cd.to_str().unwrap().to_string().leak() as &str]); } else { args.push("--plain"); }
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_unicomm-relay")).args(&args).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let (shop, fwd) = (ready["shop"].as_str().unwrap().to_string(), ready["forward"].as_str().unwrap().to_string());
+    let rss = |pid: u32| -> f64 { String::from_utf8(std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().unwrap().stdout).unwrap().trim().parse::<f64>().unwrap_or(0.0) / 1024.0 };
+    let base = rss(child.id());
+    let kx = unicomm_core::Kx::Prefer;
+    let tcfg = tls.then(|| unicomm_core::client_tls(kx, Some(&format!("{}/ca.pem", cd.display())), false, &[b"http/1.1"]).unwrap());
+    let t = Instant::now();
+    let mut shops = Vec::with_capacity(n);
+    let mut joins = vec![];
+    for chunk in (0..n).collect::<Vec<_>>().chunks(250) {
+        let chunk = chunk.to_vec();
+        let (shop, tcfg) = (shop.clone(), tcfg.clone());
+        joins.push(tokio::spawn(async move {
+            let mut out = vec![];
+            for i in chunk {
+                let addr: SocketAddr = shop.parse().unwrap();
+                let mut req = format!("{}://localhost:{}/v1/relay?name=s{i}", if tcfg.is_some() { "wss" } else { "ws" }, addr.port()).into_client_request().unwrap();
+                req.headers_mut().insert("Authorization", format!("Bearer k{i}").parse().unwrap());
+                req.headers_mut().insert("Sec-WebSocket-Protocol", "ownshop-relay.v1".parse().unwrap());
+                let tcp = TcpStream::connect(addr).await.unwrap();
+                out.push(match &tcfg {
+                    Some(c) => {
+                        let tls = tokio_rustls::TlsConnector::from(c.clone()).connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp).await.unwrap();
+                        spawn_shop(tokio_tungstenite::client_async(req, tls).await.unwrap().0)
+                    }
+                    None => spawn_shop(tokio_tungstenite::client_async(req, tcp).await.unwrap().0),
+                });
+            }
+            out
+        }));
+    }
+    for j in joins { shops.extend(j.await.unwrap()); }
+    let connect = t.elapsed();
+    for _ in 0..100 {
+        let m = fwd_text(&fwd, "/metrics").await;
+        if m.contains(&format!("unicomm_relay_sessions {n}\n")) { break; }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let used = rss(child.id());
+    let rep = fwd_text_with(&fwd, "/chat", &format!("s{}", n / 2)).await;
+    println!("{} sessions ({}) in {:?}: relay RSS {:.0} MiB -> {:.0} MiB = {:.1} KiB per idle session; request to s{} through the full set: {}",
+        n, if tls { "wss hybrid" } else { "ws plain" }, connect, base, used, (used - base) * 1024.0 / n as f64, n / 2, rep);
+    drop(shops);
+    child.kill().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn fwd_text(addr: &str, path: &str) -> String { fwd(addr, "GET", path, &[], vec![]).await.text() }
+async fn fwd_text_with(addr: &str, path: &str, name: &str) -> String { let r = fwd(addr, "GET", path, &[("x-relay-name", name)], vec![]).await; format!("{} ({} bytes)", r.status, r.body.map(|b| b.len()).unwrap_or(0)) }
 
 // ---------- latency ----------
 
