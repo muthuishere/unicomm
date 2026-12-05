@@ -27,7 +27,7 @@ The relay is started as `BIN --plain --listen A --forward-listen B (--keys-file 
 
 Auth 401 / 403 / 404 (keys-file and `--auth-url` pass-through), real-client behaviour on refusal (stops, no retry loop);
 subprotocol; replace-on-reconnect; forward GET/POST/HEAD (Host, X-Forwarded-*, CF-Connecting-IP, hop headers stripped,
-Connection: close, concurrency); `/up` and `/metrics`; allowlist (18 allowed, 32 refused, never reaching the shop);
+Connection: close, concurrency); `/up` and `/metrics`; allowlist (19 allowed requests, 32 refused, never reaching the shop);
 request body 1 MiB and response 10 MiB limits; 64-stream cap; 300/min per address and 3000/min per shop; 15 s hold
 until a redial and `503 shop_offline` + `X-Relay-Offline: 1` after it; 30 s request timeout; keepalive pings and
 dead-shop detection; GoAway drain on SIGTERM; kill -9 and restart with the shop client redialing; client Kick.
