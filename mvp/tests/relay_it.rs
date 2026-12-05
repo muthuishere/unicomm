@@ -562,6 +562,15 @@ async fn forward_leg_on_a_unix_socket() {
 }
 
 #[tokio::test]
+async fn plain_ws_is_refused_on_a_public_bind() {
+    let mut c = Config::new(keys());
+    c.plain = true;
+    c.shop_listen = "0.0.0.0:0".into();
+    let e = relay::start(c).await.err().expect("must refuse").to_string();
+    assert!(e.contains("may only bind loopback"), "{e}");
+}
+
+#[tokio::test]
 async fn forward_leg_refuses_a_public_bind() {
     let mut c = Config::new(keys());
     c.plain = true;

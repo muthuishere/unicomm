@@ -119,6 +119,9 @@ pub async fn start(cfg: Config) -> Result<Relay> {
         Some(tokio_rustls::TlsAcceptor::from(Arc::new(c)))
     };
     let (shop_l, shop_addr) = shop::bind(&cfg.shop_listen).await.with_context(|| format!("shop listener {}", cfg.shop_listen))?;
+    if cfg.plain && !shop_addr.ip().is_loopback() {
+        return Err(anyhow!("--plain (ws://) is for local tests and may only bind loopback, not {shop_addr} (ADR-0010); drop --plain to serve wss://"));
+    }
     let mut tasks = vec![tokio::spawn(shop::serve(shop_l, state.clone(), tls))];
 
     let forward_addr = if let Some(path) = cfg.forward_listen.strip_prefix("unix:") {

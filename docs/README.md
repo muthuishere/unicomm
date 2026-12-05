@@ -9,7 +9,7 @@ Date: 3 December 2026. Status: proposed design, not implemented. Nothing here is
 | `architecture/pqc-architecture.md` | The coverage matrix (every crypto surface, its class and status), layers, handshake flows, the config schema and the metrics |
 | `architecture/library-ux.md` | Library developer experience: one API shape across the Go, Python, TypeScript, C# and Java bindings (ADR-0017) |
 | `architecture/how-chrome-did-it.md` | How Chrome, Cloudflare, OpenSSH, Go/Caddy and Let's Encrypt rolled out PQ, and what we copy from them for the MVP |
-| `adr/` | Architecture decision records 0001–0019, except 0006 (list below) |
+| `adr/` | Architecture decision records 0001–0021, except 0006 (list below) |
 | `compliance/us-government-guidance.md` | US guidance (NIST IR 8547 final, EO 14412, OMB M-26-15, CISA, NSA CNSA 2.0, the Dec 2026 NSA advisory PP-26-4956, NSA press release and ONCD/NSA/CISA joint statement), a requirement-by-requirement mapping to UniComm features with honest status, and compliance profiles |
 | `references/pqc-references.md` | Standards, specs and implementation references |
 | `references/research-log-2026-12-03.md` | What was checked live on 2026-12-03, with the source for each finding and anything still unverified |
