@@ -680,6 +680,27 @@ async fn tls_hybrid_policy_negotiates_post_quantum_and_serves() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tls_with_explicit_cert_and_key_files() {
+    certs();
+    let d = std::env::temp_dir().join(format!("relay-it-explicit-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let src = unicomm_core::server::cert_dir();
+    for f in ["cert.pem", "key.pem"] { std::fs::copy(format!("{src}/{f}"), d.join(f)).unwrap(); }
+    let mut c = Config::new(keys());
+    c.cert = Some((d.join("cert.pem").to_str().unwrap().into(), d.join("key.pem").to_str().unwrap().into()));
+    let r = relay::start(c).await.unwrap();
+    let (s, group) = dial_tls(&r, unicomm_core::Kx::Prefer).await.unwrap();
+    assert!(unicomm_core::is_pq(&group), "{group}");
+    wait_live(&r, "rosa").await;
+    assert_eq!(get(&r, "rosa", "/chat").await.status, 200);
+    assert_eq!(s.st.hits.load(SeqCst), 1);
+    let mut bad = Config::new(keys());
+    bad.cert = Some((d.join("nope.pem").to_str().unwrap().into(), d.join("key.pem").to_str().unwrap().into()));
+    assert!(relay::start(bad).await.is_err(), "a missing certificate file must fail startup, not fall back to the dev PKI");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tls_pq_required_refuses_classical_shops() {
     certs();
     let mut c = Config::new(keys());
@@ -691,6 +712,66 @@ async fn tls_pq_required_refuses_classical_shops() {
     let mut c = Config::new(keys());
     c.policy = unicomm_core::Policy::Cnsa2;
     assert!(relay::start(c).await.is_err(), "only hybrid and pq-required are offered");
+}
+
+// ---------- window auto-tuning over a slow link ----------
+
+/// TCP forwarder that delays every chunk by `d` (one way), keeping throughput: a stand-in for a WAN between shop and relay.
+async fn slow_link(target: SocketAddr, d: Duration) -> SocketAddr {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    async fn pipe(mut r: tokio::net::tcp::OwnedReadHalf, mut w: tokio::net::tcp::OwnedWriteHalf, d: Duration) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Bytes)>();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(n) = r.read(&mut buf).await {
+                if n == 0 || tx.send((tokio::time::Instant::now() + d, Bytes::copy_from_slice(&buf[..n]))).is_err() { break; }
+            }
+        });
+        while let Some((at, b)) = rx.recv().await {
+            tokio::time::sleep_until(at).await;
+            if w.write_all(&b).await.is_err() { break; }
+        }
+    }
+    tokio::spawn(async move {
+        loop {
+            let (a, _) = l.accept().await.unwrap();
+            a.set_nodelay(true).ok();
+            let b = TcpStream::connect(target).await.unwrap();
+            b.set_nodelay(true).ok();
+            let (ar, aw) = a.into_split();
+            let (br, bw) = b.into_split();
+            tokio::spawn(pipe(ar, bw, d));
+            tokio::spawn(pipe(br, aw, d));
+        }
+    });
+    addr
+}
+
+/// A response bigger than the guaranteed 256 KiB window must speed up on a high-latency link: the yamux crate only
+/// grows a stream's window when the connection cap leaves headroom (see shop.rs yamux_config). Loopback cannot show this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn big_response_speeds_up_over_a_slow_link_window_autotune() {
+    let r = start(|c| { c.limits.resp_body = 16 << 20; c.limits.request_time = Duration::from_secs(60); }).await;
+    let rtt = Duration::from_millis(40);
+    let via = slow_link(r.shop_addr, rtt / 2).await;
+    let tcp = TcpStream::connect(via).await.unwrap();
+    tcp.set_nodelay(true).ok();
+    let (ws, _) = tokio_tungstenite::client_async(ws_request(via, "ws", "127.0.0.1", "rosa", Some("k-rosa"), true), tcp).await.unwrap();
+    let _s = spawn_shop(ws);
+    wait_live(&r, "rosa").await;
+    let n = 8 * 1024 * 1024;
+    let fixed_window_floor = Duration::from_secs_f64(n as f64 / (256.0 * 1024.0 / rtt.as_secs_f64())); // 256 KiB per round trip
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        let t = Instant::now();
+        let rep = get(&r, "rosa", &format!("/img/big?n={n}")).await;
+        assert_eq!(rep.body.unwrap().len(), n);
+        best = best.min(t.elapsed());
+    }
+    println!("8 MiB over a {rtt:?}-RTT link: {best:?} (a fixed 256 KiB window cannot do better than {fixed_window_floor:?}), {:.1} MiB/s", 8.0 / best.as_secs_f64());
+    assert!(best < fixed_window_floor.mul_f64(0.8), "the stream window did not auto-tune: {best:?} vs fixed-window floor {fixed_window_floor:?}");
 }
 
 // ---------- footprint ----------
@@ -767,15 +848,36 @@ async fn fwd_text_with(addr: &str, path: &str, name: &str) -> String { let r = f
 
 fn pct(v: &mut [Duration], q: f64) -> Duration { v.sort(); v[((v.len() as f64 * q) as usize).min(v.len() - 1)] }
 
-/// What the relay hop adds: the same instant response straight from a hyper server, versus through the relay,
-/// both over a kept-alive loopback connection, sequential. Numbers print with --nocapture; the assert is the washop budget.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn relay_hop_latency() {
-    let r = start(|c| { c.limits.per_minute = 1_000_000; c.limits.ip_per_minute = 1_000_000; }).await;
-    let _s = shop(&r, "rosa").await;
-    // baseline: the shop's handler cost without the relay
+async fn series(addr: String, hdr: Option<&'static str>, n: usize, conc: usize) -> Vec<Duration> {
+    let mut hs = vec![];
+    for _ in 0..conc {
+        let addr = addr.clone();
+        hs.push(tokio::spawn(async move {
+            let tcp = TcpStream::connect(&addr).await.unwrap();
+            tcp.set_nodelay(true).unwrap();
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.unwrap();
+            tokio::spawn(conn);
+            let mut out = Vec::with_capacity(n / conc);
+            for i in 0..n / conc + 100 {
+                let mut b = Request::get("/api/me").header("host", "x");
+                if let Some(h) = hdr { b = b.header("x-relay-name", h); }
+                let t = Instant::now();
+                tx.ready().await.unwrap();
+                let resp = tx.send_request(b.body(Full::new(Bytes::new())).unwrap()).await.unwrap();
+                resp.into_body().collect().await.unwrap();
+                if i >= 100 { out.push(t.elapsed()); }
+            }
+            out
+        }));
+    }
+    let mut all = vec![];
+    for h in hs { all.extend(h.await.unwrap()); }
+    all
+}
+
+async fn baseline_server() -> SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_addr = l.local_addr().unwrap();
+    let a = l.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
             let (s, _) = l.accept().await.unwrap();
@@ -783,30 +885,32 @@ async fn relay_hop_latency() {
             tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(s), service_fn(|_r: Request<Incoming>| async { Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok")))) })));
         }
     });
-    async fn series(addr: String, hdr: Option<&'static str>, n: usize) -> Vec<Duration> {
-        let tcp = TcpStream::connect(&addr).await.unwrap();
-        tcp.set_nodelay(true).unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.unwrap();
-        tokio::spawn(conn);
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n + 200 {
-            let mut b = Request::get("/api/me").header("host", "x");
-            if let Some(h) = hdr { b = b.header("x-relay-name", h); }
-            let t = Instant::now();
-            tx.ready().await.unwrap();
-            let resp = tx.send_request(b.body(Full::new(Bytes::new())).unwrap()).await.unwrap();
-            resp.into_body().collect().await.unwrap();
-            if i >= 200 { out.push(t.elapsed()); }
-        }
-        out
+    a
+}
+
+/// What the relay hop adds: the same instant response straight from a hyper server, versus through the relay, both over
+/// kept-alive loopback connections: plain ws shop leg sequential, wss (hybrid policy) shop leg sequential, and wss with 16
+/// concurrent visitors. Numbers print with --nocapture; the assert is only the washop budget (50 ms) so debug builds pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn relay_hop_latency() {
+    certs();
+    let base = baseline_server().await.to_string();
+    let relax = |c: &mut Config| { c.limits.per_minute = 10_000_000; c.limits.ip_per_minute = 10_000_000; c.limits.streams = 64; };
+    let plain = start(relax).await;
+    let _s1 = shop(&plain, "rosa").await;
+    let mut c = Config::new(keys());
+    relax(&mut c);
+    let tls = relay::start(c).await.unwrap();
+    let (_s2, group) = dial_tls(&tls, unicomm_core::Kx::Prefer).await.unwrap();
+    wait_live(&tls, "rosa").await;
+    assert!(unicomm_core::is_pq(&group));
+    for (label, addr, n, conc) in [("ws  shop leg, sequential", plain.forward_addr.clone(), 4000, 1), ("wss shop leg (hybrid), sequential", tls.forward_addr.clone(), 4000, 1), ("wss shop leg (hybrid), 16 concurrent", tls.forward_addr.clone(), 16_000, 16)] {
+        let mut b = series(base.clone(), None, n, conc).await;
+        let mut v = series(addr, Some("rosa"), n, conc).await;
+        let (b50, b99, v50, v99) = (pct(&mut b, 0.5), pct(&mut b, 0.99), pct(&mut v, 0.5), pct(&mut v, 0.99));
+        println!("[{label}] direct p50 {b50:?} p99 {b99:?} | via relay p50 {v50:?} p99 {v99:?} | added p50 {:?} p99 {:?}", v50.saturating_sub(b50), v99.saturating_sub(b99));
+        assert!(v99 < Duration::from_millis(50), "washop budget is 50 ms end to end: {label} {v99:?}");
     }
-    let n = 3000;
-    let mut base = series(base_addr.to_string(), None, n).await;
-    let mut via = series(r.forward_addr.clone(), Some("rosa"), n).await;
-    let (b50, b99) = (pct(&mut base, 0.5), pct(&mut base, 0.99));
-    let (v50, v99) = (pct(&mut via, 0.5), pct(&mut via, 0.99));
-    let h = &r.metrics().added_latency;
-    println!("direct   p50 {b50:?} p99 {b99:?}\nvia relay p50 {v50:?} p99 {v99:?}\nadded    p50 {:?} p99 {:?}\nrelay-side added_latency histogram: p50 <= {:?}us p99 <= {:?}us (n={})",
-        v50.saturating_sub(b50), v99.saturating_sub(b99), h.quantile_us(0.5), h.quantile_us(0.99), h.count());
-    assert!(v99 < Duration::from_millis(50), "washop budget is 50 ms end to end, relay hop alone must be far below: {v99:?}");
+    let h = &tls.metrics().added_latency;
+    println!("relay-side added_latency (wss relay, all runs): p50 <= {:?}us p99 <= {:?}us (n={})", h.quantile_us(0.5), h.quantile_us(0.99), h.count());
 }

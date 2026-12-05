@@ -49,3 +49,4 @@ Date: 3 December 2026. Status: proposed design, not implemented. Nothing here is
 | 0018 | CBOM and live weak-crypto detection | Proposed |
 | 0019 | ML-DSA-87 release signing | Proposed |
 | 0020 | Configurable TLS policy; hybrid default | Accepted |
+| 0021 | `unicomm-relay`: Rust data plane for the OwnShop shop relay (websocket + yamux, forward leg, UniComm TLS policy) | Proposed |

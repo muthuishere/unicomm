@@ -62,9 +62,9 @@ struct Args {
     #[arg(long, default_value_t = 256)]
     max_held: usize,
     /// Websocket ping interval / read-idle cut-off of a shop link, seconds.
-    #[arg(long, default_value_t = 25)]
+    #[arg(long, default_value_t = 10)]
     ping_secs: u64,
-    #[arg(long, default_value_t = 75)]
+    #[arg(long, default_value_t = 25)]
     idle_secs: u64,
     /// With --auth-url: re-check the key of a live session this often, seconds (Go does it every 5 minutes).
     #[arg(long, default_value_t = 300)]

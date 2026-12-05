@@ -126,8 +126,8 @@ async fn handle(mut req: Request<Incoming>, st: Arc<State>) -> Resp {
             .read_buffer_size(4 * 1024) // 10k idle shops: the 128 KiB default would be 1.2 GB
             .write_buffer_size(0)        // WsIo flushes one message at a time
             .max_write_buffer_size(1 << 20)
-            .max_message_size(Some(4 << 20))
-            .max_frame_size(Some(4 << 20));
+            .max_message_size(Some(MAX_WS_MESSAGE))
+            .max_frame_size(Some(MAX_WS_MESSAGE));
         let mut ws = WebSocketStream::from_raw_socket(TokioIo::new(up), Role::Server, Some(cfg)).await;
         if !offered {
             let _ = ws.close(Some(CloseFrame { code: CloseCode::Policy, reason: format!("subprotocol {SUBPROTOCOL} required").into() })).await;
@@ -141,13 +141,26 @@ async fn handle(mut req: Request<Incoming>, st: Arc<State>) -> Resp {
     r.body(Full::new(Bytes::new())).unwrap()
 }
 
+/// Streams per session the yamux crate allows: above the 64-request limit, so a stream still being torn down never hits the
+/// crate's hard cap (which would kill the whole session).
+const MAX_STREAMS: usize = 96;
+/// Receive window every stream is guaranteed (yamux wire default) and the extra budget all streams on one session share
+/// for auto-tuning (response bytes in flight, per session, beyond the guaranteed windows).
+const BASE_WINDOW: usize = 256 * 1024;
+const GROWTH_BUDGET: usize = 8 << 20;
+/// A shop (hashicorp) writes a data frame of up to the whole window as ONE websocket message, so the largest window a
+/// stream can reach (BASE + GROWTH) plus the 12-byte header bounds the message size. Anything bigger is a protocol breach.
+const MAX_WS_MESSAGE: usize = BASE_WINDOW + GROWTH_BUDGET + 64 * 1024;
+
 fn yamux_config() -> yamux::Config {
-    // hashicorp/yamux defaults on the wire (256 KiB initial window, version 0). This side adds window auto-tuning (up to
-    // the connection cap), bigger data frames (fewer websocket messages) and room above the 64-request limit so streams
-    // that are still being torn down never hit the crate's hard stream cap (which would kill the whole session).
+    // hashicorp/yamux defaults on the wire (256 KiB initial window, version 0). This side adds window auto-tuning, bigger
+    // data frames (fewer websocket messages) and the stream headroom above. The crate lets a stream's window grow only
+    // into (connection cap - max_streams x 256 KiB - what other streams already took), so the cap MUST exceed that product
+    // or every stream stays at 256 KiB (about 2.5 MiB/s per stream at 100 ms RTT). Order matters: the crate asserts the cap
+    // against the stream count on every setter.
     let mut c = yamux::Config::default();
-    c.set_max_num_streams(256);
-    c.set_max_connection_receive_window(Some(64 << 20));
+    c.set_max_num_streams(MAX_STREAMS);
+    c.set_max_connection_receive_window(Some(MAX_STREAMS * BASE_WINDOW + GROWTH_BUDGET));
     c.set_split_send_size(64 * 1024);
     c
 }

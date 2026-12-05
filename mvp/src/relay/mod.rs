@@ -56,8 +56,8 @@ impl Config {
             auth,
             zone: "ownshopai.store".into(),
             limits: Limits::default(),
-            ping_every: Duration::from_secs(25),
-            idle_timeout: Duration::from_secs(75),
+            ping_every: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(25),
             recheck: Duration::from_secs(300),
         }
     }

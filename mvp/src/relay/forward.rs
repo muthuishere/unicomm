@@ -120,12 +120,16 @@ fn strip(h: &mut HeaderMap, list: &[&str]) {
     h.remove("cf-ipcountry");
 }
 
-async fn session_for(st: &State, name: &str) -> Option<Arc<Session>> {
+/// The shop's session, and how long this call waited for it. Hold only for a shop that dropped a moment ago (a phone
+/// switching networks redials in seconds).
+async fn session_for(st: &State, name: &str) -> (Option<Arc<Session>>, Duration) {
     match st.hub.lookup(name) {
-        Lookup::Live(s) => Some(s),
+        Lookup::Live(s) => (Some(s), Duration::ZERO),
         other => {
-            // Hold only for a shop that dropped a moment ago (a phone switching networks redials in seconds).
-            if matches!(other, Lookup::Draining) || st.hub.recently_dropped(name) { st.hub.hold_for(name).await } else { None }
+            if !(matches!(other, Lookup::Draining) || st.hub.recently_dropped(name)) { return (None, Duration::ZERO); }
+            let t = Instant::now();
+            let s = st.hub.hold_for(name).await;
+            (s, t.elapsed())
         }
     }
 }
@@ -160,8 +164,11 @@ pub async fn handle(req: Request<Incoming>, peer: IpAddr, st: Arc<State>) -> Res
     // A session, and a stream on it. One retry: the session may have died between lookup and open.
     let mut got = None;
     let mut rate_checked = false;
+    let mut held = Duration::ZERO; // time spent waiting for a redial: not relay overhead, and not part of the 30 s request time
     for _ in 0..2 {
-        let Some(s) = session_for(&st, &name).await else { return offline(&st, "no_session") };
+        let (s, h) = session_for(&st, &name).await;
+        held += h;
+        let Some(s) = s else { return offline(&st, "no_session") };
         if !rate_checked {
             if !s.allow() { m.req_rate_limited.fetch_add(1, Relaxed); return rate_limited(); }
             rate_checked = true;
@@ -205,9 +212,10 @@ pub async fn handle(req: Request<Incoming>, peer: IpAddr, st: Arc<State>) -> Res
         st2.metrics.streams.fetch_sub(1, Relaxed);
         drop(permit); // the slot is free only once the stream is gone
     });
-    m.added_latency.observe(t0.elapsed());
+    m.added_latency.observe(t0.elapsed().saturating_sub(held));
 
-    let deadline = tokio::time::Instant::from_std(t0 + lim.request_time);
+    // The 30 s start when the shop is in hand (the Go relay starts it in forwardLocal, after the hold).
+    let deadline = tokio::time::Instant::from_std(t0 + held + lim.request_time);
     let resp = match tokio::time::timeout_at(deadline, sender.send_request(out)).await {
         Ok(Ok(r)) => r,
         Ok(Err(_)) if over.load(Relaxed) => { m.req_too_large.fetch_add(1, Relaxed); return json(413, "{\"error\":\"request_too_large\"}"); }
