@@ -110,6 +110,14 @@ func shopsMain(args []string) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	if online < *n {
+		for _, c := range clients {
+			if s := c.Status(); s.State != relay.Online {
+				fmt.Fprintf(os.Stderr, "shop not online: state %s: %s\n", s.State, s.LastErr)
+				break
+			}
+		}
+	}
 	fmt.Printf("READY %d/%d %.3f\n", online, *n, time.Since(t0).Seconds())
 	done := make(chan struct{})
 	go func() { io.Copy(io.Discard, bufio.NewReader(os.Stdin)); close(done) }()

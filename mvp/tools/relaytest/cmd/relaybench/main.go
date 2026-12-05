@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,15 +80,21 @@ func main() {
 			fmt.Fprintf(os.Stderr, "note: linkservice target skipped: %v\n", err)
 		} else {
 			defer ls.close()
-			targets = append(targets, &target{Label: "Go linkservice relay path (real service + Postgres)", Short: "linkservice", start: ls.start})
+			targets = append(targets,
+				&target{Label: "Go linkservice relay path (real service + Postgres, pool 200)", Short: "linkservice", start: ls.startPool(200)},
+				&target{Label: "Go linkservice, default DB pool (finding)", Short: "linkservice-default-pool", start: ls.startPool(0), only: []int{100}})
 		}
 	}
 	if len(targets) == 0 {
 		fatal("nothing to benchmark")
 	}
 	var results []*scaleResult
+	load0 := loadAvg()
 	for _, t := range targets {
 		for _, n := range cfg.scales {
+			if len(t.only) > 0 && !slices.Contains(t.only, n) {
+				continue
+			}
 			fmt.Fprintf(os.Stderr, "\n=== %s, %d shops ===\n", t.Label, n)
 			r, err := runScale(t, n, cfg)
 			if err != nil {
@@ -98,7 +105,7 @@ func main() {
 			results = append(results, r)
 		}
 	}
-	md := report(results, cfg, targets)
+	md := report(results, cfg, targets, "load average before the run: "+load0+"; after: "+loadAvg())
 	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
 		fatal("%v", err)
 	}
@@ -131,6 +138,14 @@ func buildRef() string {
 func visitorClient(workers int) *http.Client {
 	return &http.Client{Transport: &http.Transport{MaxIdleConns: workers * 2, MaxIdleConnsPerHost: workers * 2,
 		IdleConnTimeout: 2 * time.Minute, DisableCompression: true}}
+}
+
+func loadAvg() string {
+	out, err := exec.Command("sysctl", "-n", "vm.loadavg").Output()
+	if err != nil {
+		return "n/a"
+	}
+	return strings.Trim(strings.TrimSpace(string(out)), "{} ")
 }
 
 func machine() string {
