@@ -128,8 +128,15 @@ async fn metrics() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out)
 }
 
-fn server_config(kx: Kx, alpn: &[&[u8]]) -> Result<rustls::ServerConfig> {
-    let (certs, key) = load_cert(kx)?;
+fn server_config(kx: Kx, alpn: &[&[u8]]) -> Result<rustls::ServerConfig> { server_config_with(kx, alpn, None) }
+
+/// The one TLS server policy (provider, versions, server cipher order) for every listener in this crate, with an
+/// optional explicit (cert chain PEM, key PEM) instead of the local dev PKI. The relay uses it for its shop leg.
+pub fn server_config_with(kx: Kx, alpn: &[&[u8]], cert_key: Option<(&str, &str)>) -> Result<rustls::ServerConfig> {
+    let (certs, key) = match cert_key {
+        Some((c, k)) => (CertificateDer::pem_file_iter(c)?.collect::<Result<Vec<_>, _>>()?, PrivateKeyDer::from_pem_file(k)?),
+        None => load_cert(kx)?,
+    };
     let mut cfg = rustls::ServerConfig::builder_with_provider(provider(kx))
         .with_protocol_versions(tls_versions(kx))?
         .with_no_client_auth()
