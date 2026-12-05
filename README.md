@@ -9,10 +9,11 @@ UniComm is a general-purpose universal communication library and CLI (HTTPS, WSS
 All of this runs locally with one command:
 
 ```sh
-task check   # builds, starts the server, runs every suite below, stops the server; exit 0 = pass
+task check        # builds, starts the server, runs every suite below, stops the server; exit 0 = pass
+task check-core   # the Rust + Go half only (what CI runs on macOS, Linux and Windows); no Python, Node, .NET or Java needed
 ```
 
-- Server matrix: 14 cases (plain, classical and post-quantum over HTTPS, WSS and HTTP/3; classical clients refused on the pq-required port).
+- Server matrix: 22 cases (plain, classical and post-quantum over HTTPS, WSS and HTTP/3; classical clients refused on the pq-required port).
 - Language bindings: 5 bindings (Go, Python, TypeScript, C#, Java), 30 checks, same API shape and error codes.
 - CBOM: `unicomm cbom` produces a CycloneDX cryptographic bill of materials and scans a live endpoint.
 
@@ -21,7 +22,9 @@ task check   # builds, starts the server, runs every suite below, stops the serv
 - No independent security audit.
 - No performance benchmarks.
 - No interoperability lab (only ad hoc checks against browsers, OpenSSL and Cloudflare).
-- The Windows build does not work yet.
+- Windows: the Rust binaries, the C library and the Go parts build, and the server matrix, the Go binding demo and the cbom scan pass on a GitHub-hosted Windows runner. Not verified on Windows: the Python, TypeScript, C# and Java bindings, `unicerts` trust-store changes, and the install scripts.
+- CI covers the Rust and Go parts only; the other four binding suites run locally with `task check`.
+- The Rust crate and the Go modules have no unit tests; the matrix and the binding demos are the tests. `cargo fmt` is not applied and clippy still reports a few warnings.
 
 **Not certified by any government.** The CNSA 2.0 profile (`cnsa2`) is an alignment target, not a certification. Nothing here is FIPS-validated as a product.
 
