@@ -107,8 +107,7 @@ the shop never opened a port; `/api/time` is refused by the relay's public-route
 why the visitor sees a 404 while the shop itself serves it. The Android line is a real cross-compile of the same source with
 `GOOS=android GOARCH=arm64 CGO_ENABLED=0`; it was built, not run, here (no device or emulator was used).
 
-Open the chat page yourself: add `sleep 600` before the cleanup line of `run.sh` and browse to the forward address with an
-`X-Relay-Name: demo-shop` header (a browser extension is needed to set it), or just use curl as the script does.
+To poke at it yourself, use curl with an `X-Relay-Name: demo-shop` header against the forward address, as the script does.
 
 ## What is prototype and not audited
 
