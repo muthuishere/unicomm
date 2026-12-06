@@ -5,9 +5,9 @@
 <meta name="description" content="UniComm: post-quantum TLS (ML-KEM) for HTTPS, WSS and HTTP/3. Check your site, run requests, compare policies. Prototype, not audited.">
 <script>try{var t=localStorage.getItem("uc-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 <style>
-:root{--bg:#0a0e14;--surface:#111821;--surface2:#171f2a;--line:#263040;--fg:#e9eef5;--mut:#9aa8b8;--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--acc:#6cb6ff;--accfg:#04111f;--code:#070a0f;--glow:rgba(108,182,255,.14);--r:12px}
-@media(prefers-color-scheme:light){:root:not([data-theme=dark]){--bg:#f5f7fb;--surface:#fff;--surface2:#eef2f7;--line:#d3dbe6;--fg:#101c2b;--mut:#4a5b6e;--ok:#17722f;--warn:#855400;--bad:#b3261e;--acc:#0a58cc;--accfg:#fff;--code:#f1f4f9;--glow:rgba(10,88,204,.09)}}
-:root[data-theme=light]{--bg:#f5f7fb;--surface:#fff;--surface2:#eef2f7;--line:#d3dbe6;--fg:#101c2b;--mut:#4a5b6e;--ok:#17722f;--warn:#855400;--bad:#b3261e;--acc:#0a58cc;--accfg:#fff;--code:#f1f4f9;--glow:rgba(10,88,204,.09)}
+:root{--bg:#101413;--surface:#141a18;--surface2:#1a2220;--line:#26302c;--fg:#e7ece9;--mut:#93a19a;--ok:#5cc49c;--warn:#d9b45a;--bad:#e5787a;--acc:#5cc49c;--accfg:#08130f;--code:#0d1110;--glow:rgba(92,196,156,.10);--r:10px}
+@media(prefers-color-scheme:light){:root:not([data-theme=dark]){--bg:#ffffff;--surface:#ffffff;--surface2:#f4f6f5;--line:#e3e6e4;--fg:#1a1d1b;--mut:#545b57;--ok:#17614a;--warn:#8a5a00;--bad:#b3261e;--acc:#17614a;--accfg:#ffffff;--code:#f6f8f7;--glow:rgba(23,97,74,.07)}}
+:root[data-theme=light]{--bg:#ffffff;--surface:#ffffff;--surface2:#f4f6f5;--line:#e3e6e4;--fg:#1a1d1b;--mut:#545b57;--ok:#17614a;--warn:#8a5a00;--bad:#b3261e;--acc:#17614a;--accfg:#ffffff;--code:#f6f8f7;--glow:rgba(23,97,74,.07)}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
 body{margin:0;font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);display:flex;min-height:100vh}
@@ -69,6 +69,24 @@ video{width:100%;max-width:720px;border-radius:10px;background:#000}
 @media(max-width:860px){body{display:block}.topbar{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--surface);position:sticky;top:0;z-index:20}
 #menu{display:inline-block}nav#nav{display:none;position:fixed;inset:49px 0 0 0;width:auto;height:auto;z-index:19;border:0}nav#nav.open{display:block}
 .hero{grid-template-columns:1fr;padding:18px}main{padding:20px 14px 50px}h2{font-size:22px}}
+
+/* calm typography: one sans, two weights, no shouting labels, no gradients */
+body{font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,h4,.hero h1{font-weight:600;letter-spacing:-.01em}h2{font-size:24px}h3{font-size:16px}
+b,strong,.big,.score,.brand b,th,summary,.stage,legend,.pill,button.run,a.run,.todo li:before,nav a[aria-current=page]{font-weight:600}
+.grp,.k,legend{text-transform:none;letter-spacing:0;font-size:12.5px;font-weight:600;color:var(--mut)}
+.logo{background:var(--acc);border-radius:7px;font-weight:600}.hero{background:var(--surface);border-radius:12px}
+.score{font-size:36px;letter-spacing:0}.big{font-size:19px}.pill{font-size:12px;padding:1px 9px}
+button.run,a.run{font:600 14px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;border-radius:7px}
+.copy,.btn2{font:500 12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.seg span{font-weight:500}.seg small{opacity:.75}
+code,pre,.mono{font-size:12.5px}pre{line-height:1.6}
+.card{border-radius:10px}section.on{animation:none}
+nav a[aria-current=page]{box-shadow:inset 2px 0 0 var(--acc);background:var(--glow)}
+.policyhelp{color:var(--mut);font-size:13px;margin:-2px 0 8px}
+.tk-k{color:#c792ea}.tk-s{color:#a5d6a7}.tk-c{color:#7f8c87;font-style:italic}.tk-n{color:#f2b880}.tk-f{color:#82aaff}.tk-p{color:#5cc49c}
+:root[data-theme=light] .tk-k{color:#7c3aad}:root[data-theme=light] .tk-s{color:#1b7f3b}:root[data-theme=light] .tk-c{color:#6b746f}:root[data-theme=light] .tk-n{color:#a3520d}:root[data-theme=light] .tk-f{color:#1f5fbf}:root[data-theme=light] .tk-p{color:#17614a}
+@media(prefers-color-scheme:light){:root:not([data-theme=dark]) .tk-k{color:#7c3aad}:root:not([data-theme=dark]) .tk-s{color:#1b7f3b}:root:not([data-theme=dark]) .tk-c{color:#6b746f}:root:not([data-theme=dark]) .tk-n{color:#a3520d}:root:not([data-theme=dark]) .tk-f{color:#1f5fbf}:root:not([data-theme=dark]) .tk-p{color:#17614a}}
 </style></head><body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="topbar"><div class="brand"><div class="logo" aria-hidden="true">U</div><b>UniComm</b></div><button class="btn2" id="menu" aria-expanded="false" aria-controls="nav">Menu</button></div>
@@ -100,7 +118,7 @@ video{width:100%;max-width:720px;border-radius:10px;background:#000}
 <div class="card">
 <fieldset><legend>Language</legend><div class="seg" id="pk-lang" role="radiogroup"></div></fieldset>
 <fieldset><legend>Operating system</legend><div class="seg" id="pk-os"></div></fieldset>
-<fieldset><legend>TLS policy</legend><div class="seg" id="pk-pol"></div></fieldset>
+<fieldset><legend>TLS policy</legend><p class="policyhelp">Which key exchange your app will insist on. <b>hybrid</b>: post-quantum first, still talks to old servers (and tells you). <b>pq-required</b>: post-quantum or no connection. <b>cnsa2</b>: the strictest NSA profile (ML-KEM-1024); this demo server needs our CA file for it.</p><div class="seg" id="pk-pol"></div></fieldset>
 <div id="pk-out" aria-live="polite"></div>
 </div>
 
@@ -635,4 +653,16 @@ function initExtra(){initPicker();initTools();
  $("menu").onclick=()=>{const o=$("nav").classList.toggle("open");$("menu").setAttribute("aria-expanded",String(o))};
  $("theme").onclick=()=>{const d=document.documentElement,cur=d.dataset.theme||(matchMedia("(prefers-color-scheme:light)").matches?"light":"dark"),n=cur==="dark"?"light":"dark";d.dataset.theme=n;try{localStorage.setItem("uc-theme",n)}catch(e){}}}
 
+</script><script>
+(function(){
+const KW=new Set("fn let mut use pub struct impl match if else for while loop return async await const var func package import from def class new public static void using namespace try catch throw true false null nil None True False self this type interface go defer export function in of with as string int bool".split(" "));
+function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}
+function hi(src){const out=[];const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#(?![!\[{])[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b\d[\d_.]*\b)|([A-Za-z_]\w*)(\s*\()?|([\s\S])/g;let m;
+ while((m=re.exec(src))){if(m[1])out.push('<span class="tk-c">'+esc(m[1])+'</span>');else if(m[2])out.push('<span class="tk-s">'+esc(m[2])+'</span>');else if(m[3])out.push('<span class="tk-n">'+m[3]+'</span>');else if(m[4]){out.push(KW.has(m[4])?'<span class="tk-k">'+m[4]+'</span>':m[5]?'<span class="tk-f">'+m[4]+'</span>':m[4]);if(m[5])out.push(esc(m[5]))}else out.push(esc(m[6]))}return out.join("")}
+function shell(src){return src.split("\n").map(l=>{const i=l.search(/\s#\s/);const code=i>=0?l.slice(0,i):l,com=i>=0?l.slice(i):"";const t=esc(code).replace(/^(\s*)([\w./-]+)/,'$1<span class="tk-p">$2</span>').replace(/(\s)(--?[\w-]+)/g,'$1<span class="tk-k">$2</span>');return t+(com?'<span class="tk-c">'+esc(com)+'</span>':"")}).join("\n")}
+let busy=false;function run(){if(busy)return;busy=true;document.querySelectorAll("pre").forEach(p=>{const btn=p.querySelector(".copy");const txt=[...p.childNodes].filter(n=>n!==btn).map(n=>n.textContent).join("");if(!txt.trim()||p.dataset.hl===txt)return;
+ const first=txt.trim().split("\n")[0];const isShell=/^(mkdir|curl|tar|git|cd|export|cargo|go |npm|pip|python3?|node|dotnet|java |unicomm|pqcurl|openssl|docker|\.\/|\/opt|\/usr)/.test(first);
+ p.innerHTML=isShell?shell(txt):hi(txt);if(btn)p.appendChild(btn);p.dataset.hl=txt});busy=false}
+window.__hl=run;run();let t;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(run,30)}).observe(document.body,{childList:true,subtree:true,characterData:true});
+})();
 </script></body></html>
