@@ -11,6 +11,10 @@ use std::io::Write;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
+#[path = "gen/mod.rs"]
+pub mod generate; // pull/init/info/example/collection (edition 2024 reserves the word gen)
+use generate::tools;
+
 pub const HELP: &str = "unicomm grpc: post-quantum gRPC client (grpcurl-style) over HTTP/2, no tonic.
 
   unicomm grpc call HOST:PORT pkg.Service/Method [-d JSON | -d @file | -d -]... [options]
@@ -54,7 +58,7 @@ enum Src { Text(String), Stdin }
 
 struct Opts {
     call: CallOptions, desc: Option<String>, proto: Option<String>, includes: Vec<String>, raw_hex: Vec<String>, raw_b64: Vec<String>,
-    data: Vec<Src>, format: Format, pretty: bool, emit_defaults: bool, service: Option<String>, watch: bool, count: Option<usize>, long: bool, pos: Vec<String>,
+    data: Vec<Src>, format: Format, pretty: bool, emit_defaults: bool, service: Option<String>, watch: bool, count: Option<usize>, long: bool, pos: Vec<String>, x: tools::Extra,
 }
 
 /// "5s", "500ms", "2m", "1h", "1.5s"; a bare number is seconds.
@@ -69,7 +73,7 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
 
 fn parse(args: Vec<String>) -> Result<Opts> {
     let mut o = Opts { call: CallOptions { print_kx: true, ..Default::default() }, desc: None, proto: None, includes: vec![], raw_hex: vec![], raw_b64: vec![], data: vec![],
-        format: Format::Json, pretty: false, emit_defaults: false, service: None, watch: false, count: None, long: false, pos: vec![] };
+        format: Format::Json, pretty: false, emit_defaults: false, service: None, watch: false, count: None, long: false, pos: vec![], x: Default::default() };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let (flag, inline) = match a.split_once('=') { Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())), _ => (a.clone(), None) };
@@ -103,6 +107,8 @@ fn parse(args: Vec<String>) -> Result<Opts> {
             "--raw-base64" => o.raw_b64.push(val("--raw-base64")?),
             "--service" => o.service = Some(val("--service")?),
             "--count" => o.count = Some(val("--count")?.parse().map_err(|_| Usage("--count needs a number".into()))?),
+            f if tools::Extra::is_bool(f) => o.x.set_bool(f),
+            f if tools::Extra::is_valued(f) => { let v = val(f)?; o.x.set(f, v); }
             f if f.starts_with('-') && f.len() > 1 => return usage(format!("unknown option {f}")),
             _ => o.pos.push(a),
         }
@@ -156,6 +162,8 @@ fn report_status(o: &Opts, st: &Status) -> i32 {
 }
 
 async fn call_cmd(o: Opts) -> Result<i32> {
+    let mut o = o;
+    if let Some(code) = tools::pre_call(&mut o).await? { return Ok(code); }
     let [addr, method] = o.pos.as_slice() else { return usage("call needs HOST:PORT and pkg.Service/Method") };
     let (addr, method) = (addr.clone(), method.clone());
     let raw = !o.raw_hex.is_empty() || !o.raw_b64.is_empty();
@@ -165,8 +173,8 @@ async fn call_cmd(o: Opts) -> Result<i32> {
     // schema
     let (md, in_desc, out_desc) = if raw { (None, None, None) } else {
         let pool = schema_pool(&o, &mut client, &addr, &[&svc]).await?;
-        let s = pool.get_service_by_name(&svc).ok_or_else(|| anyhow!("service {svc} not found in the schema"))?;
-        let m = s.methods().find(|m| m.name() == mname).ok_or_else(|| anyhow!("method {mname} not found in {svc} (has: {})", s.methods().map(|m| m.name().to_string()).collect::<Vec<_>>().join(", ")))?;
+        let s = pool.get_service_by_name(&svc).ok_or_else(|| { let all: Vec<String> = pool.services().map(|s| s.full_name().to_string()).collect(); anyhow!("service {svc} not found in the schema; {}", schema_suggest(&svc, &all)) })?;
+        let m = s.methods().find(|m| m.name() == mname).ok_or_else(|| { let all: Vec<String> = s.methods().map(|m| m.name().to_string()).collect(); anyhow!("method {mname} not found in {svc}; {}", schema_suggest(&mname, &all)) })?;
         let (i, u) = (m.input(), m.output());
         (Some(m), Some(i), Some(u))
     };
@@ -299,7 +307,7 @@ async fn health_cmd(o: Opts) -> Result<i32> {
 /// Runs the CLI and returns the process exit code (nothing is printed for success except the command's output).
 pub async fn main_with(args: Vec<String>) -> i32 {
     if args.is_empty() { eprint!("{HELP}"); return 2; }
-    if args.iter().any(|a| a == "-h" || a == "--help" || a == "help") { print!("{HELP}"); return 0; }
+    if args.iter().any(|a| a == "-h" || a == "--help" || a == "help") { print!("{HELP}{}", tools::HELP); return 0; }
     let mut args = args;
     let cmd = args.remove(0);
     let r = async {
@@ -309,7 +317,13 @@ pub async fn main_with(args: Vec<String>) -> i32 {
             "list" => list_cmd(o).await,
             "describe" => describe_cmd(o).await,
             "health" => health_cmd(o).await,
-            c => usage(format!("unknown command {c:?} (call|list|describe|health)")),
+            "pull" => tools::pull_cmd(&o).await,
+            "init" => tools::init_cmd(&o).await,
+            "info" => tools::info_cmd(&o).await,
+            "example" => tools::example_cmd(&o).await,
+            "collection" => tools::collection_cmd(&o).await,
+            "verify" => tools::verify_cmd(&o).await,
+            c => usage(format!("unknown command {c:?}; {}", schema_suggest(c, &["call", "list", "describe", "health", "serve", "pull", "init", "info", "example", "collection", "verify"].map(String::from)))),
         }
     }.await;
     match r {
@@ -322,4 +336,5 @@ pub async fn main_with(args: Vec<String>) -> i32 {
         }
     }
 }
+fn schema_suggest(want: &str, have: &[String]) -> String { generate::config::suggest(want, have) }
 fn report_status_plain(st: &Status) -> i32 { eprintln!("unicomm grpc: {st}"); if st.code == Code::Ok { 1 } else { st.code.exit_code() } }

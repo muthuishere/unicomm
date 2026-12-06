@@ -132,6 +132,25 @@ impl Reflection {
         match self.ask(Req::ListServices(String::new())).await? { Resp::ListServicesResponse(l) => Ok(l.service.into_iter().map(|s| s.name).collect()), _ => bail!("unexpected reflection response") }
     }
 
+    /// Raw FileDescriptorProto bytes of the file declaring symbol and all its dependencies (dependencies first). Raw bytes keep
+    /// options that prost-types cannot represent (google.api.http).
+    pub async fn raw_files_for_symbol(&mut self, symbol: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let add = |files: &mut BTreeMap<String, Vec<u8>>, r: Resp| -> Result<()> {
+            let Resp::FileDescriptorResponse(f) = r else { bail!("unexpected reflection response") };
+            for b in f.file_descriptor_proto { let fd = prost_types::FileDescriptorProto::decode(b.as_slice())?; files.insert(fd.name().to_string(), b); }
+            Ok(())
+        };
+        let r = self.ask(Req::FileContainingSymbol(symbol.to_string())).await.with_context(|| format!("reflection lookup of {symbol}"))?;
+        add(&mut files, r)?;
+        loop {
+            let missing: Vec<String> = files.values().flat_map(|b| prost_types::FileDescriptorProto::decode(b.as_slice()).map(|f| f.dependency).unwrap_or_default()).filter(|d| !files.contains_key(d)).collect::<BTreeSet<_>>().into_iter().collect();
+            if missing.is_empty() { break; }
+            for m in missing { let r = self.ask(Req::FileByFilename(m.clone())).await.with_context(|| format!("reflection lookup of file {m}"))?; add(&mut files, r)?; }
+        }
+        Ok(files.into_iter().collect())
+    }
+
     /// Descriptor pool containing the file that declares symbol and all its dependencies.
     pub async fn pool_for_symbol(&mut self, symbol: &str) -> Result<DescriptorPool> {
         let mut files: BTreeMap<String, prost_types::FileDescriptorProto> = BTreeMap::new();

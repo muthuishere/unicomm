@@ -38,3 +38,48 @@ Run `unicomm grpc help` for every option. Notes:
 then `client.unary(method, bytes, &opts)` or `client.call(method, &opts)` for streaming (`call.send`, `call.close_send`,
 `call.recv`, or `call.split()` for concurrent send/receive; dropping the receiver cancels). `client.conn_info()` reports the
 key exchange. `unicomm_core::grpc::schema` has descriptor loading, reflection and the .proto printer.
+
+## Create a service definition from what you already have
+
+```sh
+unicomm grpc pull host:50051 --out api/                 # server reflection: every service, imports included
+unicomm grpc pull https://api.example/openapi.yaml --out api/   # OpenAPI 3 / Swagger 2 (JSON or YAML)
+unicomm grpc pull service.proto --out api/ [-I includes]        # needs protoc (PROTOC, PATH or /opt/homebrew/bin)
+unicomm grpc pull set.desc | https://github.com/o/repo.git | ./protos | collection.postman.json | capture.har
+unicomm grpc pull --from-json a.json --from-json b.json --name pkg.Msg --service pkg.Svc --method Get --out api/
+unicomm grpc init myapi [--from SOURCE] [--crud]       # scaffold ./myapi with example responses and a README
+```
+
+`pull` writes `<name>.proto` (readable, with comments and `google.api.http` options), `<name>.desc` (FileDescriptorSet, imports
+included) and `unicomm-grpc.json`, the config for `unicomm grpc serve --config`:
+
+```json
+{ "desc": "x.desc", "listen": "127.0.0.1:50051", "policy": "hybrid", "defaults": {"latencyMs":0,"jitterMs":0,"errorRate":0.0,"generate":true},
+  "methods": { "pkg.Svc/Method": { "response": {}, "http": {"method":"GET","url":"https://api/users/{id}","headers":{},"body":"none","errorMap":{"404":"NOT_FOUND"},"query":["limit"],"responseWrap":"items"} } },
+  "backend": {"http":"https://api"}, "tables": {}, "bindings": {} }
+```
+
+`desc` is relative to the config file. Without protoc the OpenAPI, JSON-sample, Postman/HAR and reflection paths still work: descriptors are built in code.
+OpenAPI notes: one service per spec; request messages are flat (path params, query params and body properties side by side, so a
+body is flattened and `http.body: "json"` means "send the non-path, non-query fields"); `http.query` names the query fields;
+a bare array/primitive response is wrapped in a message and `http.responseWrap` names the wrapper field; `$ref`, `allOf`, `oneOf`
+(a message with a `oneof`), `nullable` (proto3 `optional`), maps, enums, `int64`, `date-time` (Timestamp), `byte` (bytes) are mapped. Enum
+values that are not legal identifiers are renamed (noted in `_notes`). Postman and HAR output is best effort and marked as such.
+URLs are fetched with the system `curl`; git sources need `git`. `--crud` adds `tables` and `bindings` from GetX/ListX/CreateX/UpdateX/DeleteX names.
+
+## Inspect, example, call, save, verify
+
+```sh
+unicomm grpc info [SOURCE] [--json]          # SOURCE: host:port (adds key exchange, reflection version, health), dir, config, .desc, .proto
+unicomm grpc example host:50051 pkg.Svc/Method [--fill]   # ready-to-run request JSON (also --schema DIR | --config FILE)
+unicomm grpc call --config api/unicomm-grpc.json pkg.Svc/Method -d @req.json   # target defaults to the config's listen address
+unicomm grpc call HOST:PORT --config api/unicomm-grpc.json --all               # smoke-call every unary method, PASS/FAIL table, exit 1 on any failure
+unicomm grpc call pkg.Svc/Method --config api/unicomm-grpc.json --template --fill   # print the request and exit
+unicomm grpc collection add hello HOST:PORT pkg.Svc/Method -d '{"name":"x"}' --config api/unicomm-grpc.json
+unicomm grpc collection list | run hello | run --all      # ./unicomm-grpc-calls.json (or --collection FILE)
+unicomm grpc verify HOST:PORT pkg.Svc/Method --admin http://127.0.0.1:9090 --times 2 [--match '{"name":"x"}']
+```
+
+`verify` POSTs `{"method","match","times":{"atLeast","atMost"}}` to `<admin>/verify` and prints `{"pass","count","matching"}`; exit 0 on pass.
+Unknown services, methods and commands get a did-you-mean suggestion. `--fill` makes the example complete (nested messages, one list
+element, one map entry, one member per oneof); without it you get a skeleton of typed placeholders.

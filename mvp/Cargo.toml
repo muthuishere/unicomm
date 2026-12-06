@@ -46,6 +46,7 @@ flatbuffers = "25"
 rmp-serde = "1"
 ciborium = "0.2"
 serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10" # grpc pull: OpenAPI YAML specs
 wtransport = { version = "0.7.2", default-features = false, features = ["quinn", "dangerous-configuration"] }
 
 [[bin]]
