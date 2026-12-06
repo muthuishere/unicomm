@@ -44,6 +44,10 @@ cargo build --release
 
 The server also prints a plain-HTTP local console, `http://localhost:211xx/` (127.0.0.1 only), where you can send any request with any policy through the library. On first run the server creates a local CA in `mvp/certs/` (never committed). See [mvp/README.md](mvp/README.md) for ports, the UI and the `unicomm` CLI.
 
+## Examples
+
+[examples/](examples/README.md): two sample apps you can run in under a minute. `pq-hello` shows hybrid, pq-required and classical policies against the demo server (including the `PQ_REQUIRED` refusal); `relay-demo` runs a shop behind NAT through the relay in one script.
+
 ## Docs
 
 - [docs/post-quantum-tls.md](docs/post-quantum-tls.md): goals, architecture, algorithms, threat model, interop, status and roadmap
