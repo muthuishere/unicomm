@@ -34,6 +34,12 @@ fn wants_html(h: &axum::http::HeaderMap) -> bool {
     public() && h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).map_or(false, |a| a.contains("text/html"))
 }
 const SITE_HTML: &str = include_str!("site.html");
+const PQ_HTML: &str = include_str!("pq.html");
+// pq.<domain> serves the checker-first landing page; Host (h1) or :authority (h2/h3) decides.
+fn is_pq_host(h: &axum::http::HeaderMap, u: &axum::http::Uri) -> bool {
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string).or_else(|| u.host().map(str::to_string)).unwrap_or_default();
+    host.to_ascii_lowercase().starts_with("pq.")
+}
 static MEDIA_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 const MAX_XFER: u64 = 100 * 1024 * 1024; // cap for /download and /upload
 
@@ -466,10 +472,11 @@ pub fn server_config_mtls(kx: Kx, alpn: &[&[u8]], cert_key: Option<(&str, &str)>
     Ok(cfg)
 }
 
-async fn index(h: axum::http::HeaderMap, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+async fn index(h: axum::http::HeaderMap, uri: axum::http::Uri, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
     if wants_html(&h) {
+        let page = if public() && is_pq_host(&h, &uri) { PQ_HTML } else { SITE_HTML };
         return ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".to_string()),
-                 (header::ALT_SVC, if c.port == 0 { "clear".to_string() } else { format!("h3=\":{}\"; ma=86400", c.port) })], SITE_HTML).into_response();
+                 (header::ALT_SVC, if c.port == 0 { "clear".to_string() } else { format!("h3=\":{}\"; ma=86400", c.port) })], page).into_response();
     }
     let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"{}\",\"alpn\":\"{}\",\"key_exchange\":\"{}\",\"cipher\":\"{}\",\"policy\":\"{}\",\"profile\":\"{}\",\"post_quantum\":{}}}\n",
         c.proto, c.alpn, c.group, c.cipher, c.profile, c.profile, c.pq);

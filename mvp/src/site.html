@@ -647,7 +647,7 @@ function initTools(){document.querySelectorAll("[data-chips]").forEach(el=>{el.i
  $("ck-go").onclick=ckRun;$("rq-go").onclick=rqRun;$("cp-go").onclick=cpRun;$("cb-go").onclick=cbRun;
  ["ck-url","cp-url","cb-url","rq-url"].forEach(id=>$(id).addEventListener("keydown",e=>{if(e.key==="Enter")$(id.slice(0,2)+"-go").click()}));
  document.querySelectorAll("[data-share]").forEach(b=>b.addEventListener("click",()=>{const k=SH[b.dataset.share],g=TOOLS[k].get(),q=new URLSearchParams();for(const a in g)if(g[a])q.set(a,g[a]);cp(location.origin+location.pathname+"#"+k+"?"+q.toString()).then(()=>{const t=b.textContent;b.textContent="Link copied";setTimeout(()=>{b.textContent=t},1400)})}))}
-function route(){const h=location.hash.slice(1),qi=h.indexOf("?");let key=(qi<0?h:h.slice(0,qi))||"overview";const params=new URLSearchParams(qi<0?"":h.slice(qi+1));if(key==="probe"){setTimeout(runProbe,250);return}let live=false;
+function route(){if(/^(www\.)?muthuishere\.website$/.test(location.hostname)){const m=/^#(?:tools\/)?check(\?.*)?$/.exec(location.hash);if(m){location.replace("https://pq.muthuishere.website/#check"+(m[1]||""));return}}const h=location.hash.slice(1),qi=h.indexOf("?");let key=(qi<0?h:h.slice(0,qi))||"overview";const params=new URLSearchParams(qi<0?"":h.slice(qi+1));if(key==="probe"){setTimeout(runProbe,250);return}let live=false;
  if(key==="live-run"){key="live";live=true}
  const A={check:"tools/check",request:"tools/request",compare:"tools/compare",cbom:"tools/cbom","tools/browser":"live"};if(A[key])key=A[key];
  let navKey=key,sid=key==="get"?"overview":key.replace("/","-");let el=document.getElementById(sid);if(!el||el.tagName!=="SECTION"){key=navKey="overview";sid="overview"}
