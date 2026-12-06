@@ -91,6 +91,22 @@ enum Cmd {
         /// TLS-wrap a raw TCP stream (e.g. postgres) instead of HTTP
         #[arg(long)] tcp: bool,
     },
+    /// Validate a target for post-quantum readiness: https/wss URL, host[:port], or a folder (repo, agent skill, MCP server). Exit 4 on any FAIL.
+    Check {
+        /// https:// or wss:// URL, host[:port], or a local directory
+        target: String,
+        #[arg(long)] json: bool,
+        /// What counts as a failure: hybrid (default: no PQ = fail) or pq-required (accepting classical clients = fail too)
+        #[arg(long, default_value = "hybrid")] policy: String,
+        /// Also check a WebSocket upgrade on this path (wss:// URLs are always checked)
+        #[arg(long)] ws: Option<String>,
+        /// Folder mode: most endpoints to probe
+        #[arg(long, default_value_t = 20)] max: usize,
+        /// Overall seconds per endpoint
+        #[arg(long, default_value_t = 10)] timeout: u64,
+        /// Folder mode: also probe private/loopback addresses found in files
+        #[arg(long)] allow_private: bool,
+    },
     /// ML-DSA-87 detached signatures for release artifacts
     Sign { #[command(subcommand)] op: SignOp },
 }
@@ -519,6 +535,17 @@ fn main() -> Result<()> {
         Cmd::Bundle { op: BundleOp::Import { src, out, name } } => bundle_import(&src, out, name),
         Cmd::Doctor => doctor(),
         Cmd::Cbom { json, scan, dir } => { let code = unicomm_core::cbom::run(json, &scan, &dir)?; if code != 0 { std::process::exit(code); } Ok(()) }
+        Cmd::Check { target, json, policy, ws, max, timeout, allow_private } => {
+            use unicomm_core::check::{check_dir, check_url, Guard, Opts};
+            let policy = match unicomm_core::Policy::parse(&policy) { Some(p @ (unicomm_core::Policy::Hybrid | unicomm_core::Policy::PqRequired)) => p, _ => bail!("--policy must be hybrid or pq-required") };
+            let o = Opts { policy, ws_path: ws, timeout: std::time::Duration::from_secs(timeout.clamp(1, 120)), guard: if allow_private { Guard::None } else { Guard::PrivateIps } };
+            let rt = tokio::runtime::Runtime::new()?;
+            let rep = if Path::new(&target).is_dir() { rt.block_on(check_dir(Path::new(&target), &o, max))? }
+                else { rt.block_on(check_url(&target, &Opts { guard: Guard::None, ..o.clone() }))? };
+            if json { println!("{}", serde_json::to_string_pretty(&rep.json())?); } else { print!("{}", rep.table(policy)); }
+            if rep.exit_code() != 0 { std::process::exit(rep.exit_code()); }
+            Ok(())
+        }
         Cmd::Sign { op: SignOp::Keygen { force } } => { let pk = unicomm_core::signing::keygen(force)?; println!("created ML-DSA-87 signing key in {} (private key 0600, never share)
 public key (base64):
 {pk}", unicomm_core::signing::signing_dir().display()); Ok(()) }

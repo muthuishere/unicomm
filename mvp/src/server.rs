@@ -13,6 +13,7 @@ use crate::*;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use std::{net::SocketAddr, sync::Arc};
 use tokio::net::TcpListener;
+use crate::{check as unicomm_check, webtools as unicomm_web};
 use tokio_rustls::TlsAcceptor;
 
 static CERT_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -154,8 +155,52 @@ fn app_router() -> Router {
         .route("/sse", get(sse)).route("/stream", get(chunked)).route("/download", get(download))
         .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/metrics", get(metrics))
         .route("/room/{name}", get(room)).route("/site.json", get(site_info));
-    if public() { r.route("/ca.pem", get(ca_pem)) }
+    if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
     else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) }
+}
+// ---- public web tools (public mode only): check, request, cbom, compare. SSRF guard = check::Guard::Strict. ----
+static WEB_LIMIT: std::sync::OnceLock<unicomm_check::RateLimiter> = std::sync::OnceLock::new();
+static WEB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3); // at most 3 tool runs at once, globally
+const WEB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+fn web_json(status: http::StatusCode, v: serde_json::Value) -> axum::response::Response {
+    (status, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], v.to_string()).into_response()
+}
+fn web_err(status: http::StatusCode, code: &str, msg: &str) -> axum::response::Response { web_json(status, serde_json::json!({"ok": false, "error_code": code, "error": msg})) }
+/// Per-IP rate limit (20/min across all tool routes; a compare run is one request but opens five connections), then the global slot.
+fn web_admit(peer: Option<Extension<PeerIp>>) -> Result<tokio::sync::SemaphorePermit<'static>, axum::response::Response> {
+    let ip = peer.map(|p| p.0.0).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+    if !WEB_LIMIT.get_or_init(|| unicomm_check::RateLimiter::new(20, std::time::Duration::from_secs(60))).allow(ip) {
+        return Err(web_err(http::StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", "too many requests from this address (20 per minute)"));
+    }
+    WEB_SLOTS.try_acquire().map_err(|_| web_err(http::StatusCode::SERVICE_UNAVAILABLE, "BUSY", "3 checks are already running; try again in a few seconds"))
+}
+fn refused(e: anyhow::Error) -> axum::response::Response { web_err(http::StatusCode::BAD_REQUEST, "REFUSED", &format!("{e:#}")) }
+type Q = axum::extract::Query<std::collections::HashMap<String, String>>;
+fn q_url(q: &Q) -> Result<String, axum::response::Response> {
+    match q.get("url") { Some(u) if u.len() <= 2048 => Ok(u.clone()), Some(_) => Err(web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", "url too long")), None => Err(web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", "missing url=")) }
+}
+async fn web_check(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let url = match q_url(&axum::extract::Query(q.clone())) { Ok(u) => u, Err(r) => return r };
+    let policy = match q.get("policy").map(|p| Policy::parse(p)) { None => Policy::Hybrid, Some(Some(p @ (Policy::Hybrid | Policy::PqRequired))) => p, Some(_) => return web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", "policy must be hybrid or pq-required") };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    let o = unicomm_check::Opts { policy, ws_path: q.get("ws").cloned(), timeout: WEB_TIMEOUT, guard: unicomm_check::Guard::Strict };
+    match unicomm_check::check_url(&url, &o).await { Ok(r) => web_json(http::StatusCode::OK, r.json()), Err(e) => refused(e) }
+}
+async fn web_request(peer: Option<Extension<PeerIp>>, body: String) -> axum::response::Response {
+    if body.len() > 128 * 1024 { return web_err(http::StatusCode::PAYLOAD_TOO_LARGE, "BAD_REQUEST", "request body too large"); }
+    let spec = match serde_json::from_str::<serde_json::Value>(&body).map_err(anyhow::Error::from).and_then(|v| unicomm_web::parse_spec(&v)) { Ok(s) => s, Err(e) => return web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", &format!("{e:#}")) };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    match unicomm_web::request(&spec, unicomm_check::Guard::Strict, WEB_TIMEOUT).await { Ok(v) => web_json(http::StatusCode::OK, v), Err(e) => refused(e) }
+}
+async fn web_cbom(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let url = match q_url(&axum::extract::Query(q)) { Ok(u) => u, Err(r) => return r };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    match unicomm_web::cbom_endpoint(&url, unicomm_check::Guard::Strict, WEB_TIMEOUT).await { Ok(v) => web_json(http::StatusCode::OK, v), Err(e) => refused(e) }
+}
+async fn web_compare(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let url = match q_url(&axum::extract::Query(q)) { Ok(u) => u, Err(r) => return r };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    match unicomm_web::compare(&url, unicomm_check::Guard::Strict, WEB_TIMEOUT).await { Ok(v) => web_json(http::StatusCode::OK, v), Err(e) => refused(e) }
 }
 async fn ca_pem() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/x-pem-file")], std::fs::read_to_string(cert_path("ca.pem")).unwrap_or_default())
@@ -165,6 +210,8 @@ pub fn set_cert_dir(d: &str) { let _ = CERT_DIR.set(d.to_string()); }
 pub fn cert_dir() -> String { CERT_DIR.get().cloned().unwrap_or_else(|| "certs".into()) }
 fn cert_path(f: &str) -> String { format!("{}/{f}", cert_dir()) }
 
+#[derive(Clone, Copy)]
+struct PeerIp(std::net::IpAddr);
 #[derive(Clone)]
 struct ConnInfo { proto: String, group: String, pq: bool, alpn: String, port: u16, cipher: String, profile: String }
 
@@ -395,7 +442,7 @@ async fn serve_tls_tcp(port: u16, kx: Kx) -> Result<()> {
             let info = ConnInfo { proto: if alpn == "h2" { "HTTP/2".into() } else { "HTTP/1.1".into() }, pq: is_pq(&group), group: group.clone(), alpn, port, cipher: cipher.clone(), profile: profile_label(kx).into() };
             log_handshake(peer, &info.proto, &group, &cipher, kx);
             if !info.pq { eprintln!("[info] :{port} ({}) {peer} negotiated classical key exchange {group}: not post-quantum", profile_label(kx)); }
-            let svc = TowerToHyperService::new(router.layer(Extension(info)));
+            let svc = TowerToHyperService::new(router.layer(Extension(info)).layer(Extension(PeerIp(peer.ip()))));
             let _ = auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(tls), svc).await;
         });
     }
@@ -467,7 +514,7 @@ async fn accept_h3(ep: quinn::Endpoint, port: u16, kx: Kx) {
             log_handshake(peer, "HTTP/3", &group, &cipher, kx);
             let profile = profile_label(kx);
             let info = ConnInfo { proto: "HTTP/3".into(), pq: is_pq(&group), group: group.clone(), alpn: "h3".into(), port, cipher: cipher.clone(), profile: profile.into() };
-            let router = app_router().layer(Extension(info));
+            let router = app_router().layer(Extension(info)).layer(Extension(PeerIp(peer.ip())));
             let mut h3c = match h3::server::Connection::new(h3_quinn::Connection::new(conn)).await { Ok(c) => c, Err(_) => return };
             while let Ok(Some(resolver)) = h3c.accept().await {
                 let router = router.clone();

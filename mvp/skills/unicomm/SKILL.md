@@ -18,6 +18,7 @@ Run `unicomm agent` to print this file. Run `unicomm <cmd> --help` for flags.
 | check post-quantum TLS | `pqcurl https://host/` (default: requires X25519MLKEM768, exit 3 if not PQ) or `pqcurl --http3 …` |
 | see what is installed | `unicomm doctor` |
 | crypto inventory / audit / "what weak crypto do we have" | `unicomm cbom` (table) or `unicomm cbom --json` (CycloneDX 1.6); add `--scan host:port` for live endpoints. Exit 4 = HIGH finding (for example a P-256 or classical-only endpoint) |
+| is this site / API / repo / agent skill / MCP server post-quantum ready | `unicomm check <https URL \| host[:port] \| wss URL \| folder>` (`--json`, `--policy hybrid\|pq-required`, `--ws /path`, `--max N`). Separate handshakes: hybrid, PQ-only, classical-only, MLKEM1024; TLS, cert, HTTP/3, HSTS, WSS. Folder mode lists URLs, flags http:// and ws://, heuristic classical-crypto patterns, runs cbom, probes up to `--max` https endpoints. Exit 4 on any FAIL. JSON status "skip" covers info and skipped checks |
 | sign or verify a release artefact | `unicomm sign keygen` (once) → `unicomm sign sign <file>` → `unicomm sign verify <file>` (ML-DSA-87, writes `<file>.sig`) |
 | expose an existing HTTP API over PQ TLS (no code change) | `unicomm serve --listen 0.0.0.0:8446 --upstream http://127.0.0.1:8080 --policy pq-required --cert C --key K` (+ `--client-ca CA` for mTLS, `--http3`, `--metrics-path P`); the upstream sees `X-UniComm-PQ` / `X-UniComm-Key-Exchange`. Prototype; plain leg must stay on loopback or a private net |
 | let a legacy http client / service call a remote API or TCP service over PQ TLS | `unicomm connect --listen 127.0.0.1:9000 --to https://api:8446 --policy pq-required [--cacert F] [--cert F --key F]`, then call http://127.0.0.1:9000; raw TCP: `connect --tcp --to host:port` paired with `serve --tcp`. pq-required answers 502 `PQ_REQUIRED` when the server is classical. Details: docs/api-to-api.md |
@@ -44,6 +45,7 @@ unicomm bundle export DEST [--encrypt] [--include-ca-key]   DEST = folder or s3:
 unicomm bundle import SRC [--out DIR] [--name CERT]
 unicomm doctor
 unicomm cbom [--json] [--scan HOST:PORT…] [--dir DIR…]   inventory vs CNSA 2.0; exit 4 on HIGH
+unicomm check TARGET [--json] [--policy hybrid|pq-required] [--ws PATH] [--max N] [--timeout S] [--allow-private]   PQ readiness of a URL/host or a folder; exit 4 on FAIL
 unicomm sign keygen|pubkey|sign FILE|verify FILE          ML-DSA-87 detached signatures (FILE.sig)
 unicomm serve --listen A --upstream http://H:P --policy hybrid|pq-required|cnsa2 [--cert F --key F] [--client-ca F] [--http3] [--tcp] [--metrics-path P] [--cert-dir D]   TLS-terminating reverse proxy (HTTP/1.1, h2, WebSocket, SSE; JSON handshake log); prints a ready JSON line
 unicomm connect --listen 127.0.0.1:9000 --to https://HOST:PORT --policy hybrid|pq-required|cnsa2 [--cacert F] [--cert F --key F] [--server-name N] [--tcp]   local plain-HTTP (or TCP) proxy to a remote PQ API; response headers X-UniComm-Key-Exchange / X-UniComm-PQ
