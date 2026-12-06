@@ -38,7 +38,17 @@ Each of 11 mutations of the reference relay (allowlist off, no replace, cap 65, 
 off, no hold, X-Forwarded-Proto http, no GoAway, rate 4000, 403 reported as 404, no response cap, X-Forwarded-For leak)
 was run in a scratch copy and made the intended test fail.
 
+## TLS, re-check, unix socket, dropped window (Rust relay only; skipped for the Go reference relay)
+
+`conformance/tls_test.go`: wss shop leg with a generated test CA (`internal/pki`). The shop is the pure-Go CGO-free client
+with the UniComm policy (`internal/goclient`, vendored from relay/goclient, see its VENDORED.md): hybrid negotiates
+X25519MLKEM768; a classical shop still connects to a hybrid relay (non-PQ); pq-required accepts the PQ shop and refuses a
+classical-only client (real client, bare X25519-only and TLS 1.2 handshakes fail, visitors get 503 shop_offline); an
+untrusted CA is refused. `conformance/ops_test.go`: `--auth-url` re-check (`--recheck-secs 1`) keeps a valid session and
+cuts it on 401/403/404, redial refused with that status, real client stops; auth service down keeps the live session;
+forward leg over a unix socket (and restart after SIGKILL); public `--forward-listen` refused; a shop dropped beyond the
+window gets no hold (fast variant `--dropped-window-secs 2`, and the real 125 s case, skipped with `-short`).
+
 ## Not covered (by design or time)
 
-TLS / PQ on the shop leg (suite uses `--plain`), `--auth-url` periodic re-check and revocation, unix-socket forward leg,
-the >2 min dropped window (no hold), multi-node routing and the offline queue (they stay in the Go linkservice).
+Revocation timing at the default 300 s recheck (the flag is used), a stale-socket file after SIGKILL is only logged, multi-node routing and the offline queue (they stay in the Go linkservice).

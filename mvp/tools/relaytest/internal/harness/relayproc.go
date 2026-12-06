@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -82,6 +83,9 @@ type RelayOpts struct {
 	KeysFile string // --keys-file
 	AuthURL  string // --auth-url
 	Extra    []string
+	// TLS serves wss:// on the shop leg (no --plain) with this cert chain and key and the given --policy.
+	TLSCert, TLSKey, Policy string
+	ForwardUnix             bool // forward leg on a unix socket in a temp dir instead of loopback TCP
 }
 
 // Relay is a running relay process under test.
@@ -89,6 +93,7 @@ type Relay struct {
 	Bin      string
 	ShopAddr string
 	FwdAddr  string
+	sock     string // unix forward socket path when ForwardUnix
 	opts     RelayOpts
 	cmd      *exec.Cmd
 	log      *bytes.Buffer
@@ -117,6 +122,15 @@ func WriteKeys(dir string, keys map[string]string) string {
 func StartRelay(t testing.TB, bin string, o RelayOpts) *Relay {
 	t.Helper()
 	r := &Relay{Bin: bin, ShopAddr: FreeAddr(), FwdAddr: FreeAddr(), opts: o, t: t}
+	if o.ForwardUnix {
+		d, err := os.MkdirTemp("", "rt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(d) })
+		r.sock = filepath.Join(d, "fwd.sock")
+		r.FwdAddr = "unix:" + r.sock
+	}
 	r.start()
 	t.Cleanup(func() { r.Kill() })
 	return r
@@ -127,7 +141,12 @@ func (r *Relay) args() []string {
 	if listenFlag == "" {
 		listenFlag = "--listen"
 	}
-	a := []string{"--plain", listenFlag, r.ShopAddr, "--forward-listen", r.FwdAddr}
+	a := []string{listenFlag, r.ShopAddr, "--forward-listen", r.FwdAddr}
+	if r.opts.TLSCert == "" {
+		a = append([]string{"--plain"}, a...)
+	} else {
+		a = append(a, "--cert", r.opts.TLSCert, "--key", r.opts.TLSKey, "--policy", r.opts.Policy)
+	}
 	if r.opts.KeysFile != "" {
 		a = append(a, "--keys-file", r.opts.KeysFile)
 	}
@@ -158,7 +177,7 @@ func (r *Relay) start() {
 			r.t.Fatalf("relay exited at start: %s", r.Log())
 		default:
 		}
-		res, err := http.Get("http://" + r.FwdAddr + "/up")
+		res, err := r.Client().Get(r.FwdURL() + "/up")
 		if err == nil {
 			res.Body.Close()
 			if res.StatusCode == 200 {
@@ -190,10 +209,34 @@ func (r *Relay) Log() string {
 }
 
 // ShopURL is the websocket URL a shop dials.
-func (r *Relay) ShopURL() string { return "ws://" + r.ShopAddr + "/v1/relay" }
+func (r *Relay) ShopURL() string {
+	if r.opts.TLSCert != "" {
+		return "wss://" + r.ShopAddr + "/v1/relay"
+	}
+	return "ws://" + r.ShopAddr + "/v1/relay"
+}
+
+// Sock is the unix forward socket path ("" unless ForwardUnix).
+func (r *Relay) Sock() string { return r.sock }
+
+// Client is an HTTP client that reaches the forward leg (dials the unix socket when ForwardUnix).
+func (r *Relay) Client() *http.Client {
+	if r.sock == "" {
+		return http.DefaultClient
+	}
+	return &http.Client{Timeout: 40 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", r.sock)
+	}}}
+}
 
 // FwdURL is the forward leg base URL.
-func (r *Relay) FwdURL() string { return "http://" + r.FwdAddr }
+func (r *Relay) FwdURL() string {
+	if r.sock != "" {
+		return "http://relay.unix"
+	}
+	return "http://" + r.FwdAddr
+}
 
 // Kill sends SIGKILL and waits.
 func (r *Relay) Kill() {
@@ -236,7 +279,7 @@ func (r *Relay) Visit(client *http.Client, name, method, path string, body io.Re
 		req.Header.Set(k, v)
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = r.Client()
 	}
 	return client.Do(req)
 }
