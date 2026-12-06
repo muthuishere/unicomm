@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Rust + Go half of `task check`, one script for CI (.github/workflows/ci.yml) and for local runs.
+# The Rust + Go half of `task check`, one script, the local gate (no hosted CI: kernel rule, no GitHub Actions in a public repo).
 # Covers: cargo build/clippy/test, go vet/test (bindings/go, tools/unicerts), Windows cross-compile of the Go parts,
 # the server matrix (client), the Go binding demo against a live server, and the cbom scan.
 # Not covered (later): the Python, TypeScript, C# and Java bindings.
