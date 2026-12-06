@@ -221,7 +221,8 @@ async fn route(st: Arc<Shared>, peer: SocketAddr, req: Request<Incoming>) -> Res
     let path = req.uri().path().to_string();
     if path != "/mcp" && path != "/mcp/" { return reply(404, "not found: the MCP endpoint is /mcp"); }
     let hdr = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let host = hdr("host");
+    // HTTP/2 carries the authority in :authority, not a Host header
+    let host = { let h = hdr("host"); if h.is_empty() { req.uri().authority().map(|a| a.as_str().to_string()).unwrap_or_default() } else { h } };
     // DNS-rebinding protection: on a loopback listener the Host must be a loopback name (or explicitly allowed)
     if st.loopback_only {
         let hn = host_only(&host);

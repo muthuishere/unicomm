@@ -695,3 +695,25 @@ async fn config_snippets_and_cli() {
     let o = std::process::Command::new(bin).args(["mcp", "call", "--plaintext", "--allow-write", &target, "unicomm_demo_Echo_Say", "{\"text\":\"cli\"}"]).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("\"text\": \"cli\""), "{}", String::from_utf8_lossy(&o.stderr));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_listener_also_serves_http2() {
+    let (_srv, target) = echo_server().await;
+    let dir = std::env::temp_dir().join(format!("unicomm-mcp-tls-h2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let (cert, key) = (dir.join("c.pem"), dir.join("k.pem"));
+    std::fs::write(&cert, ck.cert.pem()).unwrap(); std::fs::write(&key, ck.signing_key.serialize_pem()).unwrap();
+    let g = start(&["--plaintext", "--tls", "--cert", &cert.to_string_lossy(), "--key", &key.to_string_lossy(), &target]).await;
+    let cfg = unicomm_core::client_tls_auth(unicomm_core::Kx::Prefer, Some(&cert.to_string_lossy()), false, &[b"h2"], None).unwrap();
+    let tcp = tokio::net::TcpStream::connect(g.addr()).await.unwrap();
+    let tls = tokio_rustls::TlsConnector::from(cfg).connect("localhost".try_into().unwrap(), tcp).await.unwrap();
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+    let (mut s, c) = hyper::client::conn::http2::handshake(hyper_util::rt::TokioExecutor::new(), TokioIo::new(tls)).await.unwrap();
+    tokio::spawn(async move { let _ = c.await; });
+    let req = Request::post(format!("https://localhost:{}/mcp", g.addr().port())).header("content-type", "application/json").header("accept", "application/json, text/event-stream")
+        .body(Full::new(Bytes::from(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}).to_string()))).unwrap();
+    let resp = s.send_request(req).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "an h2 request has no Host header; :authority must be used");
+    g.run.stop().await;
+}
