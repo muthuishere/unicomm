@@ -71,7 +71,7 @@ browser used. Source: `mvp/src/server.rs`.
 
 ## Relay: an app behind NAT
 
-`unicomm-relay` (ADR-0021) keeps an app reachable with no inbound port. The app dials out over WSS (subprotocol `ownshop-relay.v1`), the relay runs a
+`unicomm relay` (ADR-0021) keeps an app reachable with no inbound port. The app dials out over WSS (subprotocol `ownshop-relay.v1`), the relay runs a
 yamux session over that socket, and visitor requests arrive on a loopback-only forward leg and go to the app as ordinary HTTP/1.1.
 
 ```text

@@ -4,7 +4,7 @@ description: "Put post-quantum TLS in front of a plain HTTP API, or reach a remo
 ---
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-In v0.1.2 one command, `unicomm proxy`, covers both directions. `unicomm serve` and `unicomm connect` still work as hidden aliases with the same flags.
+In v0.1.2 one command, `unicomm proxy`, covers both directions: a port or `http://host:port` wraps a local service in PQ TLS, an `https://` URL gives a plain local app access to a PQ API.
 
 ```sh
 unicomm proxy 8080 --policy pq-required                  # wrap local port 8080 in PQ TLS (listens on 0.0.0.0:8443)

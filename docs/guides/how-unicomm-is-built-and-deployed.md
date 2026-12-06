@@ -25,8 +25,8 @@ The same `Policy` drives the server listeners, the CLI clients, the C ABI and al
               mvp/src/lib.rs  (Policy, provider, client_tls, quic_client, probe)
                  |                 |                    |
    mvp/src/server.rs        mvp/src/ffi.rs          mvp/src/bin/*
-   pq-mvp: listeners,       C ABI v2:               unicomm (CA, certs, trust, bundles, cbom, sign)
-   console, metrics         uni_request_json        pqcurl  (curl that reports the key exchange)
+   unicomm server:          C ABI v2:               unicomm (server, curl, cert, proxy, relay, cbom, sign, update)
+   listeners, console       uni_request_json        unicomm curl  (curl that reports the key exchange)
                                  |                  client  (test matrix)
               bindings/{go,python,ts,csharp,java}  (same Client / Response / error codes)
 ```
@@ -39,7 +39,7 @@ The same `Policy` drives the server listeners, the CLI clients, the C ABI and al
 
 ```sh
 cd mvp && cargo build --release
-./target/release/pq-mvp --demo-insecure --profile cnsa2
+./target/release/unicomm server --demo --profile cnsa2
 ```
 
 | What | Where |
@@ -63,7 +63,7 @@ unicerts add myapp.test 127.0.0.1 --out ./myapp-certs   # a cert for any local n
 unicerts remove             # undo, matched by fingerprint
 ```
 
-Restart the browser after install or remove. Chrome, Edge, Firefox and Safari 26 all negotiate X25519MLKEM768 with the hybrid listener. macOS system curl (LibreSSL) can't, so use `pqcurl` or OpenSSL 3.5+.
+Restart the browser after install or remove. Chrome, Edge, Firefox and Safari 26 all negotiate X25519MLKEM768 with the hybrid listener. macOS system curl (LibreSSL) can't, so use `unicomm curl` or OpenSSL 3.5+.
 
 ### Calling it from code
 
@@ -77,7 +77,7 @@ Go, TypeScript, C# and Java have the same shape (`mvp/bindings/README.md`).
 
 ## 4. Deploying it somewhere
 
-**Be clear about today's limits:** `pq-mvp` is a demo server. It binds 127.0.0.1, has no config file and no load balancer, and there is no container image yet (issues #2 and #4). Don't expose it to the internet. These deployment paths work now:
+**Be clear about today's limits:** `unicomm server` is a demo server. It binds 127.0.0.1, has no config file and no load balancer, and there is no container image yet (issues #2 and #4). Don't expose it to the internet. These deployment paths work now:
 
 ### A. Public website or API (internet users)
 
@@ -86,7 +86,7 @@ Go, TypeScript, C# and Java have the same shape (`mvp/bindings/README.md`).
    - Cloudflare in front: hybrid PQ to browsers is already on by default.
    - nginx or HAProxy built against OpenSSL 3.5+: `ssl_ecdh_curve X25519MLKEM768:X25519:secp256r1;` (nginx).
    - Caddy, or any Go 1.24+ server: X25519MLKEM768 is on by default.
-3. **Verify from outside:** `pqcurl https://your.domain/` should print `key_exchange=X25519MLKEM768 post_quantum=true`, and `unicomm cbom --scan your.domain:443` should report no HIGH findings.
+3. **Verify from outside:** `unicomm curl https://your.domain/` should print `key_exchange=X25519MLKEM768 post_quantum=true`, and `unicomm cbom --scan your.domain:443` should report no HIGH findings.
 4. **Hop from proxy to service:** keep TLS on it (ADR-0010). Use `pq-required` there, since you control both ends.
 
 ### B. Internal services, staging, service-to-service
