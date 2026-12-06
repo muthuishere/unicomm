@@ -174,6 +174,8 @@ pub mod cbom;
 pub mod check;
 pub mod webtools;
 pub mod signing;
+pub mod pqc;
+pub mod pqc_cli;
 
 pub mod probe {
     use super::*;

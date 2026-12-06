@@ -172,4 +172,5 @@ internal static partial class Native
     [LibraryImport(Lib)] internal static partial void uni_string_free(IntPtr p);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] internal static partial int uni_request_json(string opts, out IntPtr json);
     [LibraryImport(Lib)] internal static partial IntPtr uni_version_json();
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] internal static partial int uni_pqc_json(string op, out IntPtr json);
 }

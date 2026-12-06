@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniComm post-quantum playground (demo)</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--fg:#e6edf3;--mut:#8b949e;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 -apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:980px;margin:0 auto;padding:24px 20px 60px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0 0 6px}a{color:var(--acc)}
+.banner{background:#3a2c0b;border:1px solid #6b4f0f;color:#f0d28a;border-radius:10px;padding:12px 16px;margin:14px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:14px 0}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:16px 0 0}.tabs button,.langs button{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px 6px 0 0;padding:7px 14px;cursor:pointer;font:inherit}
+.tabs button.on,.langs button.on{background:#1f2937;border-color:var(--acc)}
+.langs{display:flex;gap:6px;flex-wrap:wrap}
+label{display:block;color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.04em;margin:12px 0 4px}
+textarea,input,select{width:100%;background:#010409;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+textarea{min-height:84px;resize:vertical}
+button.run{background:var(--acc);color:#04111f;border:0;border-radius:6px;padding:8px 18px;font-weight:700;cursor:pointer;margin-top:12px}
+button.mini{background:var(--panel);color:var(--mut);border:1px solid var(--line);border-radius:5px;cursor:pointer;padding:2px 8px;font-size:12px}
+pre,code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}pre{background:#010409;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:8px 0}
+.out{min-height:20px}.pill{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600}.ok{background:#12361f;color:var(--ok)}.bad{background:#3d1515;color:var(--bad)}
+.note{color:var(--mut);font-size:13px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}th{color:var(--mut)}
+.pane{display:none}.pane.on{display:block}.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1;min-width:260px}
+</style></head><body><main>
+<h1>Post-quantum playground</h1>
+<div class="note">UniComm · ML-KEM (FIPS 203), ML-DSA (FIPS 204), AES-256-GCM · all cryptography is aws-lc-rs, no custom crypto · <a href="/">back to the dashboard</a></div>
+
+<div class="banner"><b>Demo only. Prototype, not audited.</b> This page does <b>not</b> run cryptography in your browser (a WebAssembly build of aws-lc-rs was not feasible, see <code>docs/pqc.md</code>). Every operation happens <b>on this server</b>, on the text you type, sent over TLS. So: <b>never paste a real secret or a real private key here.</b> This page never asks for a private key and the server never generates one for you. The server's own demo keys are random, kept in memory and replaced at every restart. For real use, run the same primitives locally: the <code>unicomm pqc</code> CLI or a language binding (see "Use it locally" below).</div>
+
+<div class="tabs" id="tabs">
+<button data-t="enc" class="on">Encrypt to a public key</button><button data-t="dec">Decrypt (server demo key)</button><button data-t="ver">Verify a signature</button><button data-t="sig">Get a demo signature</button><button data-t="info">Server demo keys</button>
+</div>
+
+<div class="card">
+<div class="pane on" id="p-enc"><h2>Encrypt to a public key</h2>
+<p class="note">Sealed box: ML-KEM-1024 (+ X25519) key encapsulation, HKDF-SHA384, AES-256-GCM. Leave the public key empty to encrypt to <b>this server's demo public key</b> (then use the Decrypt tab). Or paste <b>your own public key</b> made locally with <code>unicomm pqc keygen --out me</code> (copy the base64 line from <code>me.pub</code>), and decrypt the result on your machine with <code>unicomm pqc decrypt</code>; the private key never leaves you.</p>
+<label>Text to encrypt (demo: not a secret)</label><textarea id="e-pt">hello, post-quantum world</textarea>
+<label>Associated data (optional, authenticated, not encrypted)</label><input id="e-aad" placeholder="">
+<label>Recipient public key, base64 (optional; ml-kem-1024 or ml-kem-1024+x25519; empty = server demo key)</label><textarea id="e-pk" placeholder="empty = this server's demo public key"></textarea>
+<button class="run" id="b-enc">Encrypt</button><div class="out" id="o-enc"></div></div>
+
+<div class="pane" id="p-dec"><h2>Decrypt with the server's demo key</h2>
+<p class="note">Only the server's own demo private key is used. There is deliberately no way to send a private key. This proves the round trip; it is <b>not</b> confidential, the server sees the plaintext.</p>
+<label>Sealed box, base64 (from the Encrypt tab, when encrypted to the server demo key)</label><textarea id="d-sealed"></textarea>
+<label>Associated data (must match what you used)</label><input id="d-aad">
+<button class="run" id="b-dec">Decrypt</button> <button class="mini" id="b-tamper">flip one byte first</button><div class="out" id="o-dec"></div></div>
+
+<div class="pane" id="p-ver"><h2>Verify an ML-DSA signature</h2>
+<p class="note">You send a <b>public</b> key, a message and a signature. Leave the public key empty to use the server's demo signing key. Make your own with <code>unicomm pqc keygen --alg ml-dsa-87 --out me</code> and <code>unicomm pqc sign</code>, then paste the base64 lines from the .pub and .sig files.</p>
+<div class="row"><div><label>Algorithm</label><select id="v-alg"><option>ml-dsa-87</option><option>ml-dsa-65</option></select></div></div>
+<label>Message (text)</label><textarea id="v-msg"></textarea>
+<label>Message as base64 (optional; overrides the text, use it for the demo signature's signed bytes)</label><textarea id="v-msgb" style="min-height:44px"></textarea>
+<label>Public key, base64 (empty = server demo signing key)</label><textarea id="v-pk" style="min-height:60px"></textarea>
+<label>Signature, base64</label><textarea id="v-sig" style="min-height:60px"></textarea>
+<button class="run" id="b-ver">Verify</button> <button class="mini" id="b-vtamper">change the message by one character first</button><div class="out" id="o-ver"></div></div>
+
+<div class="pane" id="p-sig"><h2>Get a demo signature from the server</h2>
+<p class="note">Gives you something to verify. The server signs a fixed prefix plus your text with its demo ML-DSA-87 key, so it can never be mistaken for an endorsement. Then press "send to Verify".</p>
+<label>Text</label><textarea id="s-msg">a message to sign</textarea>
+<button class="run" id="b-sig">Sign</button> <button class="mini" id="b-tover">send to Verify</button><div class="out" id="o-sig"></div></div>
+
+<div class="pane" id="p-info"><h2>Server demo keys</h2><div class="out" id="o-info">loading...</div></div>
+</div>
+
+<div class="card"><h2>Use it locally (the real way)</h2>
+<div class="langs" id="langs"></div>
+<pre id="code"></pre>
+<p class="note">Same operations in every binding (ML-KEM-768/1024, ML-DSA-65/87, AES-256-GCM, sealed box). Mapping to NIST FIPS 203, FIPS 204 and CNSA 2.0: <code>docs/pqc.md</code>. ML-KEM-1024, ML-DSA-87, AES-256 and SHA-384 are the CNSA 2.0 choices; the X25519 part of the hybrid sealed box is an extra layer, not a CNSA 2.0 algorithm.</p></div>
+
+<script>
+"use strict";
+var $=function(i){return document.getElementById(i)};
+function call(op,body){return fetch("/playground/api/"+op,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(j){j._status=r.status;return j})})}
+function show(id,html){var o=$(id);o.textContent="";o.appendChild(html)}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function res(ok,text){var d=el("div");d.appendChild(el("span","pill "+(ok?"ok":"bad"),ok?"OK":"ERROR"));d.appendChild(el("span","note"," "+text));return d}
+function box(label,val){var d=el("div");d.appendChild(el("label","",label));d.appendChild(el("pre","",val));return d}
+function err(j){return (j.error_code||"ERROR")+": "+(j.error||"failed")+(j.hint?" ("+j.hint+")":"")}
+function flip(b64){var s=atob(b64.trim());var i=Math.floor(s.length/2);return btoa(s.slice(0,i)+String.fromCharCode(s.charCodeAt(i)^1)+s.slice(i+1))}
+var tabs=$("tabs");tabs.addEventListener("click",function(e){var t=e.target.getAttribute&&e.target.getAttribute("data-t");if(!t)return;
+ [].forEach.call(tabs.children,function(b){b.classList.toggle("on",b===e.target)});[].forEach.call(document.querySelectorAll(".pane"),function(p){p.classList.toggle("on",p.id==="p-"+t)})});
+$("b-enc").onclick=function(){var body={plaintext:$("e-pt").value,aad:$("e-aad").value};var pk=$("e-pk").value.trim();if(pk)body.public_key=pk;
+ call("encrypt",body).then(function(j){var d=el("div");if(!j.ok){d.appendChild(res(false,err(j)));show("o-enc",d);return}
+  d.appendChild(res(true,"encrypted to "+j.to+" ("+j.alg+"): "+j.plaintext_bytes+" bytes in, "+j.sealed_bytes+" bytes out"));d.appendChild(box("Sealed box (base64)",j.sealed));
+  $("d-sealed").value=j.sealed;$("d-aad").value=$("e-aad").value;show("o-enc",d)})};
+$("b-dec").onclick=function(){call("decrypt",{sealed:$("d-sealed").value.trim(),aad:$("d-aad").value}).then(function(j){var d=el("div");
+ if(!j.ok){d.appendChild(res(false,err(j)))}else{d.appendChild(res(true,"decrypted with the server demo key"));d.appendChild(box("Plaintext",j.plaintext))}show("o-dec",d)})};
+$("b-tamper").onclick=function(){var v=$("d-sealed").value.trim();if(v)$("d-sealed").value=flip(v)};
+$("b-ver").onclick=function(){var body={alg:$("v-alg").value,message:$("v-msg").value,signature:$("v-sig").value.trim()};var pk=$("v-pk").value.trim();if(pk)body.public_key=pk;var mb=$("v-msgb").value.trim();if(mb)body.message_b64=mb;
+ call("verify",body).then(function(j){var d=el("div");if(!j.ok){d.appendChild(res(false,err(j)))}else{var p=el("span","pill "+(j.valid?"ok":"bad"),j.valid?"VALID":"INVALID");d.appendChild(p);d.appendChild(el("span","note"," "+j.alg+(j.valid?": the signature matches this message and key":": wrong message, wrong key, or modified signature")))}show("o-ver",d)})};
+$("b-vtamper").onclick=function(){$("v-msg").value=$("v-msg").value+"!";$("v-msgb").value=""};
+var last=null;
+$("b-sig").onclick=function(){call("sign",{message:$("s-msg").value}).then(function(j){var d=el("div");if(!j.ok){d.appendChild(res(false,err(j)));show("o-sig",d);return}last=j;
+ d.appendChild(res(true,"signed with the server demo "+j.alg+" key. "+j.note));d.appendChild(box("Signature (base64)",j.signature));d.appendChild(box("Signed bytes (base64)",j.signed_message_b64));show("o-sig",d)})};
+$("b-tover").onclick=function(){if(!last)return;$("v-alg").value="ml-dsa-87";$("v-msgb").value=last.signed_message_b64;$("v-msg").value="";$("v-pk").value="";$("v-sig").value=last.signature;
+ document.querySelector('[data-t="ver"]').click()};
+fetch("/playground/api/info").then(function(r){return r.json()}).then(function(j){var d=el("div");d.appendChild(el("p","note",j.note));
+ d.appendChild(box("Sealed-box public key ("+j.box.alg+", "+j.box.public_key_bytes+" bytes, base64)",j.box.public_key));
+ d.appendChild(box("Signing public key ("+j.signature.alg+", "+j.signature.public_key_bytes+" bytes, base64)",j.signature.public_key));
+ d.appendChild(el("p","note","Server started "+new Date(j.started_unix*1000).toISOString()+". Limits: "+j.limits.text_bytes+" bytes of text, "+j.limits.calls_per_second+" calls per second for the whole server."));show("o-info",d)}).catch(function(){$("o-info").textContent="could not load /playground/api/info"});
+
+var CODE={
+"CLI":"# local, nothing leaves your machine\nunicomm pqc keygen --alg ml-kem-1024+x25519 --out me        # me.pub (share) and me.key (0600, secret)\nunicomm pqc encrypt --key me.pub --in note.txt --out note.sealed\nunicomm pqc decrypt --key me.key --in note.sealed --out note.out\n\nunicomm pqc keygen --alg ml-dsa-87 --out signer              # signer.pub, signer.key\nunicomm pqc sign   --key signer.key --in release.tar --out release.tar.sig\nunicomm pqc verify --key signer.pub --in release.tar --sig release.tar.sig   # exit 1 when invalid",
+"Rust":"use unicomm_core::pqc::{self, BoxAlg, SigAlg};\n\nlet kp = pqc::box_keygen(BoxAlg::MlKem1024X25519)?;\nlet sealed = pqc::box_encrypt(BoxAlg::MlKem1024X25519, &kp.public, b\"hello\", b\"ctx\")?;\nlet plain = pqc::box_decrypt(&kp.private, &sealed, b\"ctx\")?;\n\nlet s = pqc::dsa_keygen(SigAlg::MlDsa87)?;\nlet sig = pqc::dsa_sign(SigAlg::MlDsa87, &s.private, b\"msg\")?;\nassert!(pqc::dsa_verify(SigAlg::MlDsa87, &s.public, b\"msg\", &sig)?);",
+"Go":"kp, _ := unicomm.KeyGen(unicomm.MLKEM1024X25519)\nsealed, _ := unicomm.BoxEncrypt(unicomm.MLKEM1024X25519, kp.Public, []byte(\"hello\"), []byte(\"ctx\"))\nplain, err := unicomm.BoxDecrypt(kp.Private, sealed, []byte(\"ctx\"))\n\ns, _ := unicomm.KeyGen(unicomm.MLDSA87)\nsig, _ := unicomm.Sign(unicomm.MLDSA87, s.Private, []byte(\"msg\"))\nok, _ := unicomm.Verify(unicomm.MLDSA87, s.Public, []byte(\"msg\"), sig)",
+"Python":"from unicomm import pqc\n\nkp = pqc.keygen(pqc.MLKEM1024_X25519)\nsealed = pqc.box_encrypt(kp.public, b\"hello\", b\"ctx\")\nplain = pqc.box_decrypt(kp.private, sealed, b\"ctx\")\n\ns = pqc.keygen(pqc.MLDSA87)\nsig = pqc.sign(pqc.MLDSA87, s.private, b\"msg\")\nok = pqc.verify(pqc.MLDSA87, s.public, b\"msg\", sig)",
+"TypeScript":"import * as pqc from \"./pqc.ts\";\n\nconst kp = pqc.keygen(pqc.MLKEM1024_X25519);\nconst sealed = pqc.boxEncrypt(kp.publicKey, Buffer.from(\"hello\"), Buffer.from(\"ctx\"));\nconst plain = pqc.boxDecrypt(kp.privateKey, sealed, Buffer.from(\"ctx\"));\n\nconst s = pqc.keygen(pqc.MLDSA87);\nconst sig = pqc.sign(pqc.MLDSA87, s.privateKey, Buffer.from(\"msg\"));\nconst ok = pqc.verify(pqc.MLDSA87, s.publicKey, Buffer.from(\"msg\"), sig);",
+"C#":"using Deemwar.UniComm;\n\nvar kp = Pqc.KeyGen(Pqc.MlKem1024X25519);\nvar sealedBox = Pqc.BoxEncrypt(kp.PublicKey, \"hello\"u8.ToArray(), \"ctx\"u8.ToArray());\nvar plain = Pqc.BoxDecrypt(kp.PrivateKey, sealedBox, \"ctx\"u8.ToArray());\n\nvar s = Pqc.KeyGen(Pqc.MlDsa87);\nvar sig = Pqc.Sign(Pqc.MlDsa87, s.PrivateKey, \"msg\"u8.ToArray());\nbool ok = Pqc.Verify(Pqc.MlDsa87, s.PublicKey, \"msg\"u8.ToArray(), sig);",
+"Java":"Pqc.KeyPair kp = Pqc.keyGen(Pqc.MLKEM1024_X25519);\nbyte[] sealed = Pqc.boxEncrypt(null, kp.publicKey(), \"hello\".getBytes(), \"ctx\".getBytes());\nbyte[] plain = Pqc.boxDecrypt(kp.privateKey(), sealed, \"ctx\".getBytes());\n\nPqc.KeyPair s = Pqc.keyGen(Pqc.MLDSA87);\nbyte[] sig = Pqc.sign(Pqc.MLDSA87, s.privateKey(), \"msg\".getBytes());\nboolean ok = Pqc.verify(Pqc.MLDSA87, s.publicKey(), \"msg\".getBytes(), sig);"};
+var langs=$("langs");Object.keys(CODE).forEach(function(k,i){var b=el("button",i===0?"on":"",k);b.onclick=function(){[].forEach.call(langs.children,function(x){x.classList.toggle("on",x===b)});$("code").textContent=CODE[k]};langs.appendChild(b)});
+$("code").textContent=CODE.CLI;
+</script></main></body></html>

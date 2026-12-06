@@ -150,11 +150,119 @@ async fn site_info() -> impl IntoResponse {
     let (https, http) = SITE_PORTS.get().copied().unwrap_or((DEFAULT_PORT, HTTP_PORT));
     (stream_headers("application/json"), serde_json::json!({"https_port": https, "http_port": http, "pq_required_port": PQ_REQUIRED_PORT, "classical_port": CLASSIC_PORT, "cnsa2_port": CNSA2_PORT, "media": MEDIA_DIR.get().is_some()}).to_string())
 }
+// ---- /playground: post-quantum primitives demo (pqc.rs). No WebAssembly build is available (aws-lc does not build for
+// wasm32), so every operation runs on THIS server on plaintext the visitor sends over TLS. There is no endpoint that accepts a private
+// key and none that generates one for the visitor. The server's own demo keys are random, live in memory only and change at every restart.
+const PLAYGROUND_HTML: &str = include_str!("playground.html");
+const PG_SIGN_PREFIX: &[u8] = b"unicomm-playground-demo-signature-not-an-endorsement\0";
+const PG_MAX_TEXT: usize = 16 * 1024;
+struct PgKeys { box_pk: Vec<u8>, box_sk: zeroize::Zeroizing<Vec<u8>>, sig_pk: Vec<u8>, sig_sk: zeroize::Zeroizing<Vec<u8>>, started: u64 }
+fn pg_keys() -> &'static PgKeys {
+    static K: std::sync::OnceLock<PgKeys> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let b = pqc::box_keygen(pqc::BoxAlg::MlKem1024X25519).expect("demo box key");
+        let s = pqc::dsa_keygen(pqc::SigAlg::MlDsa87).expect("demo signing key");
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        PgKeys { box_pk: b.public, box_sk: b.private, sig_pk: s.public, sig_sk: s.private, started }
+    })
+}
+/// At most 20 playground calls per second for the whole server.
+fn pg_allow() -> bool {
+    static W: std::sync::Mutex<Option<(std::time::Instant, u32)>> = std::sync::Mutex::new(None);
+    let mut w = W.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    match *w { Some((t, n)) if now.duration_since(t) < std::time::Duration::from_secs(1) => { if n >= 20 { return false; } *w = Some((t, n + 1)); } _ => *w = Some((now, 1)) }
+    true
+}
+fn pg_b64(v: &serde_json::Value, k: &str) -> Result<Option<Vec<u8>>, pqc::PqcError> {
+    use base64::Engine;
+    match v.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) if s.len() <= 4 * PG_MAX_TEXT => base64::engine::general_purpose::STANDARD.decode(s.trim()).map(Some).map_err(|_| pqc::PqcError::bad(format!("\"{k}\" is not valid base64"), "standard base64 with padding")),
+        Some(_) => Err(pqc::PqcError::bad(format!("\"{k}\" must be a base64 string (max {} bytes)", 4 * PG_MAX_TEXT), "")),
+    }
+}
+fn pg_text(v: &serde_json::Value, k: &str) -> Result<Option<Vec<u8>>, pqc::PqcError> {
+    match v.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) if s.len() <= PG_MAX_TEXT => Ok(Some(s.as_bytes().to_vec())),
+        Some(_) => Err(pqc::PqcError::bad(format!("\"{k}\" must be text of at most {PG_MAX_TEXT} bytes"), "")),
+    }
+}
+fn pg_run(op: &str, v: &serde_json::Value) -> Result<serde_json::Value, pqc::PqcError> {
+    use base64::Engine;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let k = pg_keys();
+    match op {
+        "encrypt" => {
+            let pt = pg_text(v, "plaintext")?.ok_or_else(|| pqc::PqcError::bad("\"plaintext\" is required", ""))?;
+            let (pk, whose) = match pg_b64(v, "public_key")? { Some(p) => (p, "the public key you supplied"), None => (k.box_pk.clone(), "this server's demo public key") };
+            let alg = if pk.len() == pqc::BoxAlg::MlKem1024.public_key_len() { pqc::BoxAlg::MlKem1024 } else { pqc::BoxAlg::MlKem1024X25519 };
+            let sealed = pqc::box_encrypt(alg, &pk, &pt, &pg_text(v, "aad")?.unwrap_or_default())?;
+            Ok(serde_json::json!({"ok": true, "alg": alg.name(), "to": whose, "sealed": b64(&sealed), "sealed_bytes": sealed.len(), "plaintext_bytes": pt.len()}))
+        }
+        "decrypt" => {
+            let sealed = pg_b64(v, "sealed")?.ok_or_else(|| pqc::PqcError::bad("\"sealed\" is required", ""))?;
+            let pt = pqc::box_decrypt(&k.box_sk, &sealed, &pg_text(v, "aad")?.unwrap_or_default())?;
+            Ok(serde_json::json!({"ok": true, "plaintext": String::from_utf8_lossy(&pt), "utf8": std::str::from_utf8(&pt).is_ok(), "plaintext_b64": b64(&pt)}))
+        }
+        "sign" => {
+            let m = pg_text(v, "message")?.ok_or_else(|| pqc::PqcError::bad("\"message\" is required", ""))?;
+            if m.len() > 4096 { return Err(pqc::PqcError::bad("message is limited to 4096 bytes in the demo", "")); }
+            let signed = [PG_SIGN_PREFIX, &m].concat();
+            let sig = pqc::dsa_sign(pqc::SigAlg::MlDsa87, &k.sig_sk, &signed)?;
+            Ok(serde_json::json!({"ok": true, "alg": "ml-dsa-87", "public_key": b64(&k.sig_pk), "signature": b64(&sig), "signed_message_b64": b64(&signed),
+                "note": "the server signs a fixed demo prefix plus your text, so this signature can never be mistaken for an endorsement"}))
+        }
+        "verify" => {
+            let alg = pqc::SigAlg::parse(v.get("alg").and_then(|a| a.as_str()).unwrap_or("ml-dsa-87"))?;
+            let pk = pg_b64(v, "public_key")?.unwrap_or_else(|| k.sig_pk.clone());
+            let msg = match pg_b64(v, "message_b64")? { Some(m) => m, None => pg_text(v, "message")?.ok_or_else(|| pqc::PqcError::bad("\"message\" or \"message_b64\" is required", ""))? };
+            let sig = pg_b64(v, "signature")?.ok_or_else(|| pqc::PqcError::bad("\"signature\" is required", ""))?;
+            Ok(serde_json::json!({"ok": true, "alg": alg.name(), "valid": pqc::dsa_verify(alg, &pk, &msg, &sig)?}))
+        }
+        o => Err(pqc::PqcError::bad(format!("unknown playground operation {o:?}"), "encrypt, decrypt, sign, verify")),
+    }
+}
+fn pg_headers() -> [(header::HeaderName, &'static str); 3] {
+    [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("x-content-type-options"), "nosniff")]
+}
+async fn playground() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"),
+      (header::HeaderName::from_static("x-content-type-options"), "nosniff"),
+      (header::HeaderName::from_static("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")], PLAYGROUND_HTML)
+}
+async fn pg_info() -> impl IntoResponse {
+    use base64::Engine;
+    let k = pg_keys();
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    (pg_headers(), serde_json::json!({"demo": true, "prototype": true, "audited": false, "wasm": false, "started_unix": k.started,
+        "note": "demo keys are random, kept in memory only and replaced at every restart; the server never accepts or generates private keys for visitors",
+        "box": {"alg": "ml-kem-1024+x25519", "public_key": b64(&k.box_pk), "public_key_bytes": k.box_pk.len()},
+        "signature": {"alg": "ml-dsa-87", "public_key": b64(&k.sig_pk), "public_key_bytes": k.sig_pk.len(), "signed_prefix": String::from_utf8_lossy(&PG_SIGN_PREFIX[..PG_SIGN_PREFIX.len() - 1])},
+        "limits": {"text_bytes": PG_MAX_TEXT, "sign_bytes": 4096, "calls_per_second": 20}}).to_string())
+}
+async fn pg_op(axum::extract::Path(op): axum::extract::Path<String>, body: Bytes) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let reply = |code: StatusCode, v: serde_json::Value| (code, pg_headers(), v.to_string()).into_response();
+    if !pg_allow() { return reply(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({"ok": false, "error_code": "RATE_LIMIT", "error": "playground is limited to 20 calls per second", "hint": "wait a second"})); }
+    let v: serde_json::Value = match serde_json::from_slice(&body) { Ok(v) => v, Err(e) => return reply(StatusCode::BAD_REQUEST, pqc::PqcError::bad(format!("body is not valid JSON: {e}"), "").to_json()) };
+    match std::panic::catch_unwind(|| pg_run(&op, &v)) {
+        Ok(Ok(r)) => reply(StatusCode::OK, r),
+        Ok(Err(e)) => reply(if e.code == "AUTH_FAILED" { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_REQUEST }, e.to_json()),
+        Err(_) => reply(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({"ok": false, "error_code": "CRYPTO", "error": "internal error"})),
+    }
+}
+fn playground_routes(r: Router) -> Router {
+    r.route("/playground", get(playground)).route("/playground/api/info", get(pg_info))
+        .route("/playground/api/{op}", axum::routing::post(pg_op).layer(axum::extract::DefaultBodyLimit::max(96 * 1024)))
+}
 fn app_router() -> Router {
     let r = Router::new().route("/", get(index)).route("/ws", get(ws))
         .route("/sse", get(sse)).route("/stream", get(chunked)).route("/download", get(download))
         .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/metrics", get(metrics))
         .route("/room/{name}", get(room)).route("/site.json", get(site_info));
+    let r = playground_routes(r);
     if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
     else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) }
 }
@@ -622,4 +730,26 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     }
     for t in tasks { t.await??; }
     Ok(())
+}
+
+#[cfg(test)]
+mod playground_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn playground_round_trip_and_limits() {
+        let e = pg_run("encrypt", &json!({"plaintext": "hi", "aad": "a"})).unwrap();
+        assert_eq!(e["to"], "this server's demo public key");
+        let d = pg_run("decrypt", &json!({"sealed": e["sealed"], "aad": "a"})).unwrap();
+        assert_eq!(d["plaintext"], "hi");
+        assert_eq!(pg_run("decrypt", &json!({"sealed": e["sealed"], "aad": "b"})).unwrap_err().code, "AUTH_FAILED");
+        let s = pg_run("sign", &json!({"message": "m"})).unwrap();
+        let ok = pg_run("verify", &json!({"message_b64": s["signed_message_b64"], "signature": s["signature"]})).unwrap();
+        assert_eq!(ok["valid"], true);
+        assert_eq!(pg_run("verify", &json!({"message": "m", "signature": s["signature"]})).unwrap()["valid"], false, "unprefixed message must not verify");
+        assert!(pg_run("encrypt", &json!({"plaintext": "x".repeat(PG_MAX_TEXT + 1)})).is_err());
+        assert!(pg_run("sign", &json!({"message": "x".repeat(5000)})).is_err());
+        assert!(pg_run("keygen", &json!({})).is_err(), "the playground must not generate keys for visitors");
+        assert!(pg_run("sign", &json!({"message": "m", "private_key": "AAAA"})).is_ok(), "an extra private_key field is ignored, never used");
+    }
 }

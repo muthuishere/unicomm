@@ -238,6 +238,7 @@ var (
 	stringFree  func(uintptr)
 	requestJSON func(string, *uintptr) int32
 	versionJSON func() uintptr
+	libHandle   uintptr // kept for the optional pqc symbol (pqc.go)
 )
 
 func libName() string {
@@ -300,6 +301,7 @@ func load() error {
 			loadErr = &Error{Code: LibraryLoad, Message: fmt.Sprintf("native core ABI %d is too old (need 2)", v), Hint: "rebuild the core: cargo build --release in mvp/"}
 			return
 		}
+		libHandle = h
 		purego.RegisterLibFunc(&requestJSON, h, "uni_request_json")
 		purego.RegisterLibFunc(&versionJSON, h, "uni_version_json")
 	})

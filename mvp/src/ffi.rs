@@ -109,6 +109,20 @@ pub extern "C" fn uni_request_json(opts_json: *const c_char, out_json_p: *mut *m
     run_json(&opts, out_json_p)
 }
 
+/// Additive (ABI stays 2): post-quantum primitives, JSON in, JSON out. See pqc.rs call_json for the ops
+/// (algorithms, keygen, encapsulate, decapsulate, sign, verify, aead_seal, aead_open, box_seal, box_open); binary values are base64.
+/// *out_json: {"ok":true,...} or {"ok":false,"error_code":"BAD_INPUT"|"BAD_KEY"|"AUTH_FAILED"|"CRYPTO","error","hint"}.
+/// Private keys appear in the JSON text: the string is freed (not wiped) by uni_string_free, so treat the caller's copy as sensitive.
+/// Free *out_json with uni_string_free. Returns 0 on success, 1 on an error reply, 2 on an internal error.
+#[unsafe(no_mangle)]
+pub extern "C" fn uni_pqc_json(op_json: *const c_char, out_json_p: *mut *mut c_char) -> i32 {
+    let opts = unsafe { cstr(op_json) }.unwrap_or_default();
+    match std::panic::catch_unwind(|| crate::pqc::call_json_str(&opts)) {
+        Ok(v) => { let rc = if v["ok"] == true { 0 } else { 1 }; out_json(out_json_p, v); rc }
+        Err(_) => { out_json(out_json_p, serde_json::json!({"ok": false, "error_code": "CRYPTO", "error": "internal panic in unicomm_core", "hint": "this is a bug: please report it"})); 2 }
+    }
+}
+
 fn run_json(opts: &str, out: *mut *mut c_char) -> i32 {
     let res = std::panic::catch_unwind(|| request_json(opts));
     match res {

@@ -109,7 +109,7 @@ function candidates(): string[] {
   return out;
 }
 
-interface Native { free: any; req: any; ver: any }
+interface Native { free: any; req: any; ver: any; pqc: any }
 let native: Native | null = null;
 
 function load(): Native {
@@ -125,6 +125,7 @@ function load(): Native {
     free: lib.func("void uni_string_free(void *p)"),
     req: lib.func("int32_t uni_request_json(const char *opts, _Out_ void **out)"),
     ver: lib.func("void *uni_version_json()"),
+    pqc: (() => { try { return lib.func("int32_t uni_pqc_json(const char *op, _Out_ void **out)"); } catch { return null; } })(),
   };
   return native;
 }
@@ -203,6 +204,15 @@ const defaultClient = new Client();
 export const get = (url: string, headers?: Record<string, string>): Promise<Response> => defaultClient.get(url, headers);
 export const post = (url: string, body: string | object, headers?: Record<string, string>): Promise<Response> => defaultClient.post(url, body, headers);
 export const request = (url: string, o?: RequestOptions): Promise<Response> => defaultClient.request(url, o);
+
+/** One post-quantum operation (see pqc.ts): JSON in, parsed JSON out. Used by pqc.ts. */
+export function pqcCall(op: Record<string, unknown>): Record<string, any> {
+  const n = load();
+  if (!n.pqc) throw new UniCommError("LIBRARY", "native core has no uni_pqc_json", "rebuild the core: cargo build --release in mvp/");
+  const out = [null];
+  n.pqc(JSON.stringify(op), out);
+  return JSON.parse(take(n, out[0]) || '{"ok":false,"error_code":"CRYPTO","error":"empty reply"}');
+}
 
 export function version(): VersionInfo {
   const n = load();
