@@ -50,7 +50,7 @@ if ! skipped windows; then
 fi
 
 echo "== SHA256SUMS =="
-(cd "$DIST" && rm -f SHA256SUMS SHA256SUMS.sig && shasum -a 256 unicomm-v$VERSION-*.tar.gz unicomm-v$VERSION-*.zip pqcurl-v$VERSION-* 2>/dev/null > SHA256SUMS; cat SHA256SUMS)
+(cd "$DIST" && rm -f SHA256SUMS SHA256SUMS.sig && for f in unicomm-v$VERSION-*.tar.gz unicomm-v$VERSION-*.zip pqcurl-v$VERSION-*; do [ -f "$f" ] && shasum -a 256 "$f" >> SHA256SUMS; done; cat SHA256SUMS)
 
 if [ "$SIGN" = 1 ]; then
   U="$ROOT/mvp/target/release/unicomm"; [ -x "$U" ] || U="$(command -v unicomm || true)"
