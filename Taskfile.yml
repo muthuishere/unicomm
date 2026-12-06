@@ -1,6 +1,19 @@
 version: "3"
 # task check: build + full local test suite. Needs cargo, go, python3, node 24, dotnet 10, java 22+.
 tasks:
+  # Relay conformance + bench (pure Go, CGO off). Always runs the suite against the Go reference relay (proves the
+  # suite); then against the Rust unicomm-relay if RELAY_BIN (default mvp/target/release/unicomm-relay) exists.
+  # RELAY_SHORT=1 skips the 15 s / 35 s / 50 s cases. RELAY_REQUIRE_RUST=1 makes a missing Rust binary an error.
+  relay-conformance:
+    dir: mvp/tools/relaytest
+    cmds:
+      - ./run-conformance.sh
+  relay-bench:
+    dir: mvp/tools/relaytest
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go run ./cmd/relaybench -out {{.TASKFILE_DIR}}/docs/relay-bench.md {{.CLI_ARGS}}
   build:
     dir: mvp
     cmds: [cargo build --release]
