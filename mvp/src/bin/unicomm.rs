@@ -161,6 +161,14 @@ enum Cmd {
         #[arg(long, default_value_t = 10)] timeout: u64,
         /// Folder mode: also probe private/loopback addresses found in files
         #[arg(long)] allow_private: bool,
+        /// Treat TARGET (host[:port]) as an SSH server: read the banner and KEXINIT, no login (same as ssh://host[:port])
+        #[arg(long)] ssh: bool,
+        /// CI gate: exit 4 when the readiness score (0-100) is below N
+        #[arg(long)] min_score: Option<u32>,
+        /// CI gate: exit 4 when the readiness level (0-4) is below N
+        #[arg(long)] min_level: Option<u32>,
+        /// Write a readiness badge (SVG) to this file
+        #[arg(long)] badge: Option<PathBuf>,
     },
     /// ML-DSA-87 detached signatures for release artifacts
     Sign { #[command(subcommand)] op: SignOp },
@@ -742,15 +750,18 @@ fn main() -> Result<()> {
         Cmd::Bundle { op: BundleOp::Import { src, out, name } } => bundle_import(&src, out, name),
         Cmd::Doctor => doctor(),
         Cmd::Cbom { json, scan, dir } => { let code = unicomm_core::cbom::run(json, &scan, &dir)?; if code != 0 { std::process::exit(code); } Ok(()) }
-        Cmd::Check { target, json, policy, ws, max, timeout, allow_private } => {
+        Cmd::Check { target, json, policy, ws, max, timeout, allow_private, ssh, min_score, min_level, badge } => {
             use unicomm_core::check::{check_dir, check_url, Guard, Opts};
             let policy = match unicomm_core::Policy::parse(&policy) { Some(p @ (unicomm_core::Policy::Hybrid | unicomm_core::Policy::PqRequired)) => p, _ => bail!("--policy must be hybrid or pq-required") };
             let o = Opts { policy, ws_path: ws, timeout: std::time::Duration::from_secs(timeout.clamp(1, 120)), guard: if allow_private { Guard::None } else { Guard::PrivateIps } };
             let rt = tokio::runtime::Runtime::new()?;
             let rep = if Path::new(&target).is_dir() { rt.block_on(check_dir(Path::new(&target), &o, max))? }
-                else { rt.block_on(check_url(&target, &Opts { guard: Guard::None, ..o.clone() }))? };
+                else { let t = if ssh && !target.contains("://") { format!("ssh://{target}") } else { target.clone() }; rt.block_on(check_url(&t, &Opts { guard: Guard::None, ..o.clone() }))? };
             if json { println!("{}", serde_json::to_string_pretty(&rep.json())?); } else { print!("{}", rep.table(policy)); }
-            if rep.exit_code() != 0 { std::process::exit(rep.exit_code()); }
+            if let Some(f) = badge { std::fs::write(&f, unicomm_core::check::BadgeVal::from_report(&rep).svg())?; eprintln!("badge written to {}", f.display()); }
+            let (code, why) = unicomm_core::check::gate(&rep, min_score, min_level);
+            for w in &why { eprintln!("gate: {w}"); }
+            if code != 0 { std::process::exit(code); }
             Ok(())
         }
         Cmd::Sign { op: SignOp::Keygen { force } } => { let pk = unicomm_core::signing::keygen(force)?; println!("created ML-DSA-87 signing key in {} (private key 0600, never share)

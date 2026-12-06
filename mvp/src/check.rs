@@ -49,6 +49,9 @@ impl Report {
             "post_quantum": self.post_quantum,
         });
         if let Some(p) = &self.protocols { v["protocols"] = p.clone(); } // endpoint checks only; folder checks keep the original shape
+        if let Some(r) = self.readiness() { // endpoint and ssh reports only: folder reports have no weighted rows, so no score
+            v["score"] = json!(r.score); v["level"] = json!(r.level); v["level_name"] = json!(r.level_name); v["score_breakdown"] = r.breakdown_json();
+        }
         v
     }
     /// 4 on any fail (same as cbom), else 0.
@@ -59,6 +62,9 @@ impl Report {
         for c in &self.checks {
             s += &format!("{:<5} {:<w$}  {}\n", c.status.label(), c.id, c.detail, w = w);
             if !c.fix.is_empty() && c.status != Status::Pass { s += &format!("      {:<w$}  fix: {}\n", "", c.fix, w = w); }
+        }
+        if let Some(r) = self.readiness() {
+            s += &format!("\nreadiness: level {} of 4 ({}) | score {} (formula: docs/guides/check.md)\n", r.level, r.level_name, match r.score { Some(n) => format!("{n}/100"), None => "n/a, no scoreable row".into() });
         }
         let (p, w2, f) = self.summary();
         s += &format!("\nsummary: {p} pass, {w2} warn, {f} fail | post-quantum key exchange: {} | exit {}\n", if self.post_quantum { "yes" } else { "no" }, self.exit_code());
@@ -153,8 +159,12 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 /// Resolve once, validate every address, return the one to dial. The caller connects to this exact IP (no re-resolve).
 pub async fn resolve(t: &Target, guard: Guard, to: Duration) -> Result<SocketAddr> {
     if guard == Guard::Strict {
-        if !matches!(t.scheme.as_str(), "https" | "wss") { bail!("only https:// and wss:// targets are allowed"); }
-        if !allowed_port(t.port) { bail!("port {} is not allowed (443, 8443-8446 only)", t.port); }
+        if t.scheme == "ssh" { // ssh probes: port 22 only, so the public endpoint cannot be used as a generic TCP scanner
+            if !SSH_PUBLIC_PORTS.contains(&t.port) { bail!("port {} is not allowed for ssh:// on the public checker (22 only)", t.port); }
+        } else {
+            if !matches!(t.scheme.as_str(), "https" | "wss") { bail!("only https://, wss:// and ssh:// targets are allowed"); }
+            if !allowed_port(t.port) { bail!("port {} is not allowed (443, 8443-8446 only)", t.port); }
+        }
     }
     let mut ips: Vec<IpAddr> = match t.host.parse::<IpAddr>() {
         Ok(ip) => vec![ip],
@@ -411,6 +421,7 @@ const FIX_PQ: &str = "enable X25519MLKEM768 on the server/TLS terminator (OpenSS
 /// Parse, resolve (guarded), probe. Err means the target was refused or malformed (a server should answer 400).
 /// The whole call is bounded by opts.timeout.
 pub async fn check_url(input: &str, o: &Opts) -> Result<Report> {
+    if input.trim_start().to_ascii_lowercase().starts_with("ssh://") { return check_ssh(input, o).await; }
     let t = parse_target(input)?;
     if let Some(p) = &o.ws_path && (!p.starts_with('/') || !p.bytes().all(|b| (0x21..=0x7e).contains(&b)) || p.len() > 512) {
         bail!("--ws path must start with / and contain no spaces");
@@ -494,6 +505,13 @@ async fn probe_endpoint(t: &Target, addr: SocketAddr, o: &Opts) -> Report {
             checks.push(if pq_sig { ck("cert-signature", "Certificate signature", Status::Pass, format!("{} signature, {key} key (post-quantum)", c.sig_alg), "") }
                 else if c.sig_alg.to_ascii_lowercase().contains("sha1") { ck("cert-signature", "Certificate signature", Status::Warn, format!("{} signature, {key} key: SHA-1 is broken", c.sig_alg), "reissue with SHA-256 or better") }
                 else { ck("cert-signature", "Certificate signature", Status::Info, format!("{} signature, {key} key: classical, not quantum-resistant. Expected today: PQ certificates (ML-DSA) are not yet trusted by browsers or public CAs", c.sig_alg), "no action yet; reissue on ML-DSA when your CA and clients support it (key exchange protects recorded traffic now, signatures only matter against a live attacker)") });
+            checks.push(match (pq_sig, c.key_alg.as_str(), c.key_detail.as_str()) {
+                (true, _, _) => ck("cert-key", "Certificate key strength", Status::Pass, format!("{key}: post-quantum signature key"), ""),
+                (_, "EC", "P-384" | "P-521") => ck("cert-key", "Certificate key strength", Status::Pass, format!("{key}: CNSA 1.0 size classical key (not quantum-resistant, sound until PQ certificates are trusted)"), ""),
+                (_, "RSA", bits) if bits.parse::<usize>().unwrap_or(0) >= 3072 => ck("cert-key", "Certificate key strength", Status::Pass, format!("{key}: RSA 3072 or larger (classical)"), ""),
+                // P-256 / Ed25519 / RSA-2048 are fine today; they just do not meet the level-4 hygiene bar, so the row is informational (excluded from the score)
+                _ => ck("cert-key", "Certificate key strength", Status::Info, format!("{key}: acceptable today, below the level-4 bar (P-384/P-521, RSA 3072+ or ML-DSA)"), "reissue with an ECDSA P-384 key, or ML-DSA when your CA supports it, to reach level 4"),
+            });
             checks.push(if c.days_left < 0 { ck("cert-expiry", "Certificate expiry", Status::Fail, format!("expired on {}", c.not_after), "renew the certificate now") }
                 else if c.days_left < 30 { ck("cert-expiry", "Certificate expiry", Status::Warn, format!("expires in {} days ({})", c.days_left, c.not_after), "renew soon and check auto-renewal") }
                 else { ck("cert-expiry", "Certificate expiry", Status::Pass, format!("{} days left ({})", c.days_left, c.not_after), "") });
@@ -755,6 +773,302 @@ pub async fn check_dir(dir: &Path, o: &Opts, max: usize) -> Result<Report> {
     }
     if skipped > 0 { checks.push(ck("endpoint-limit", "Endpoint limit", Status::Info, format!("{skipped} more endpoint(s) not probed (--max {max})"), "raise --max to check them")); }
     Ok(Report { target: dir.display().to_string(), checks, post_quantum: all_pq, protocols: None })
+}
+
+// ---------- readiness score (0..100) and level (0..4) ----------
+// Transparent by construction: every weighted row is listed in the report with its weight and points. Skipped and
+// informational rows (unknown or not applicable) are excluded from the denominator, so unknown never counts as fail.
+// Formula (docs/guides/check.md): score = round(100 * sum(weight * credit) / sum(weight)) over rows that are not skip/info;
+// credit: pass 1, warn 0.5, fail 0. No weighted row left means no score (null), never 0 or 100 by default.
+
+pub const LEVEL_NAMES: [&str; 5] = ["not ready", "TLS 1.3 only", "hybrid PQ key exchange", "PQ negotiated, no fallback hazards", "PQ enforced, cert and header hygiene"];
+pub const SSH_LEVEL_NAMES: [&str; 5] = ["no PQ key exchange, weak or unreachable", "modern classical only", "PQ offered, not preferred", "PQ preferred, no weak key exchange", "n/a (enforcement is not visible from KEXINIT)"];
+
+/// Weight of a row in the score; 0 = informational only.
+fn weight(id: &str) -> u32 {
+    match id {
+        "reachable" | "timeout" | "plain-transport" => 10,
+        "tls-version" | "classical-downgrade" | "kx-pq-required" => 10,
+        "kx-hybrid" => 30,
+        "cert-signature" | "cert-expiry" | "cert-trust" | "cert-key" | "hsts" => 5,
+        "http3" | "wss" | "grpc-kx" | "webtransport" => 3,
+        "ssh-reachable" | "ssh-hostkey" => 10,
+        "ssh-kex-pq" => 50,
+        "ssh-kex-weak" => 20,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Readiness { pub score: Option<u32>, pub level: u32, pub level_name: &'static str, pub earned_half: u32, pub possible: u32, pub rows: Vec<(String, u32, Status)>, pub excluded: Vec<String> }
+impl Readiness {
+    pub fn breakdown_json(&self) -> Value {
+        json!({
+            "formula": "score = round(100 * sum(weight * credit) / sum(weight)) over rows that are not skipped; credit: pass 1, warn 0.5, fail 0; skipped and informational rows are excluded, unknown is not a fail",
+            "earned": self.earned_half as f64 / 2.0, "possible": self.possible,
+            "rows": self.rows.iter().map(|(id, w, s)| json!({"id": id, "weight": w, "status": s.json(), "points": *w as f64 * match s { Status::Pass => 1.0, Status::Warn => 0.5, _ => 0.0 }})).collect::<Vec<_>>(),
+            "excluded": self.excluded,
+        })
+    }
+}
+
+impl Report {
+    /// None for folder reports (no weighted row at all). Otherwise score (None when every weighted row was skipped) and level.
+    pub fn readiness(&self) -> Option<Readiness> {
+        if !self.checks.iter().any(|c| weight(&c.id) > 0) { return None; }
+        let (mut earned_half, mut possible) = (0u32, 0u32);
+        let (mut rows, mut excluded) = (Vec::new(), Vec::new());
+        for c in &self.checks {
+            let w = weight(&c.id);
+            if w == 0 { continue; }
+            match c.status {
+                Status::Pass | Status::Warn | Status::Fail => {
+                    possible += w;
+                    earned_half += w * match c.status { Status::Pass => 2, Status::Warn => 1, _ => 0 };
+                    rows.push((c.id.clone(), w, c.status));
+                }
+                Status::Info | Status::Skip => excluded.push(c.id.clone()),
+            }
+        }
+        let score = (possible > 0).then(|| (100 * earned_half + possible) / (2 * possible));
+        let ssh = self.checks.iter().any(|c| c.id.starts_with("ssh-"));
+        let level = if ssh { self.ssh_level() } else { self.tls_level() };
+        Some(Readiness { score, level, level_name: if ssh { SSH_LEVEL_NAMES[level as usize] } else { LEVEL_NAMES[level as usize] }, earned_half, possible, rows, excluded })
+    }
+    fn st(&self, id: &str) -> Option<Status> { self.checks.iter().find(|c| c.id == id).map(|c| c.status) }
+    fn tls_level(&self) -> u32 {
+        if self.st("reachable") != Some(Status::Pass) || self.st("tls-version") != Some(Status::Pass) { return 0; }
+        if self.st("kx-hybrid") != Some(Status::Pass) { return 1; }
+        // level 3: PQ also works for a PQ-only client, and no other path (QUIC, gRPC, WebSocket, cert) is broken or classical-only
+        let hazards = self.checks.iter().any(|c| c.id != "classical-downgrade" && weight(&c.id) > 0 && c.status == Status::Fail)
+            || ["http3", "grpc-kx", "wss"].iter().any(|id| self.st(id) == Some(Status::Warn));
+        if self.st("kx-pq-required") != Some(Status::Pass) || hazards { return 2; }
+        // level 4: classical clients are refused (PQ enforced) and the certificate and header basics are in order
+        let all_pass = ["classical-downgrade", "cert-key", "cert-expiry", "cert-trust", "hsts"].iter().all(|id| self.st(id) == Some(Status::Pass));
+        if all_pass { 4 } else { 3 }
+    }
+    fn ssh_level(&self) -> u32 {
+        if self.st("ssh-reachable") != Some(Status::Pass) { return 0; }
+        let weak = matches!(self.st("ssh-kex-weak"), Some(Status::Warn | Status::Fail));
+        match self.st("ssh-kex-pq") {
+            Some(Status::Pass) if !weak => 3,
+            Some(Status::Pass | Status::Warn) => 2,
+            _ => if weak { 0 } else { 1 },
+        }
+    }
+}
+
+/// CI gate: exit 4 on any FAIL (as before) or when the score / level is below the asked minimum. No score = below any minimum score.
+pub fn gate(rep: &Report, min_score: Option<u32>, min_level: Option<u32>) -> (i32, Vec<String>) {
+    let mut why = Vec::new();
+    if rep.exit_code() != 0 { why.push("a check failed".to_string()); }
+    if min_score.is_some() || min_level.is_some() {
+        let r = rep.readiness();
+        if let Some(m) = min_score {
+            match r.as_ref().and_then(|r| r.score) { Some(s) if s >= m => {}, Some(s) => why.push(format!("score {s} is below --min-score {m}")), None => why.push(format!("no score for this target, cannot meet --min-score {m}")) }
+        }
+        if let Some(m) = min_level {
+            match r.as_ref() { Some(r) if r.level >= m => {}, Some(r) => why.push(format!("level {} is below --min-level {m}", r.level)), None => why.push(format!("no level for this target, cannot meet --min-level {m}")) }
+        }
+    }
+    (if why.is_empty() { 0 } else { 4 }, why)
+}
+
+// ---------- badge ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadgeVal { pub level: u32, pub score: Option<u32> }
+impl BadgeVal {
+    pub fn from_report(r: &Report) -> BadgeVal { match r.readiness() { Some(x) => BadgeVal { level: x.level, score: x.score }, None => BadgeVal { level: 0, score: None } } }
+    pub fn message(&self) -> String { match self.score { Some(s) => format!("level {} \u{b7} score {s}", self.level), None => format!("level {}", self.level) } }
+    fn color(&self) -> &'static str { ["#9b3d2e", "#a0762a", "#5f7f2e", "#2e7d57", "#1f6f6b"][self.level.min(4) as usize] }
+    pub fn svg(&self) -> String { badge_svg("post-quantum", &self.message(), self.color()) }
+    /// shields.io endpoint format: https://shields.io/badges/endpoint-badge
+    pub fn shields_json(&self) -> Value { json!({"schemaVersion": 1, "label": "post-quantum", "message": self.message(), "color": self.color().trim_start_matches('#')}) }
+}
+/// Neutral two-tone badge. label and message are produced by this module (digits and fixed words), never user input.
+pub fn badge_svg(label: &str, msg: &str, color: &str) -> String {
+    let (w1, w2) = ((label.chars().count() as f32 * 6.6 + 16.0).round() as u32, (msg.chars().count() as f32 * 6.6 + 16.0).round() as u32);
+    let total = w1 + w2;
+    format!(concat!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{t}\" height=\"20\" role=\"img\" aria-label=\"{l}: {m}\"><title>{l}: {m}</title>",
+        "<rect width=\"{w1}\" height=\"20\" rx=\"3\" fill=\"#2b2f36\"/><rect x=\"{w1}\" width=\"{w2}\" height=\"20\" rx=\"3\" fill=\"{c}\"/><rect x=\"{w1}\" width=\"4\" height=\"20\" fill=\"{c}\"/>",
+        "<g fill=\"#fff\" font-family=\"Verdana,DejaVu Sans,sans-serif\" font-size=\"11\" text-anchor=\"middle\"><text x=\"{x1}\" y=\"14\">{l}</text><text x=\"{x2}\" y=\"14\">{m}</text></g></svg>"),
+        t = total, l = label, m = msg, w1 = w1, w2 = w2, c = color, x1 = w1 / 2, x2 = w1 + w2 / 2)
+}
+pub fn badge_error_svg(msg: &str) -> String { badge_svg("post-quantum", msg, "#6b7280") }
+
+/// Bounded per-key cache for badges (public endpoint: 10 minutes per host, at most max entries).
+pub struct BadgeCache { ttl: Duration, max: usize, m: Mutex<HashMap<String, (Instant, BadgeVal)>> }
+impl BadgeCache {
+    pub fn new(ttl: Duration, max: usize) -> Self { BadgeCache { ttl, max, m: Mutex::new(HashMap::new()) } }
+    pub fn get(&self, key: &str) -> Option<BadgeVal> {
+        let m = self.m.lock().ok()?;
+        m.get(key).filter(|(t, _)| t.elapsed() < self.ttl).map(|(_, v)| *v)
+    }
+    pub fn put(&self, key: String, v: BadgeVal) {
+        let Ok(mut m) = self.m.lock() else { return };
+        if m.len() >= self.max {
+            let ttl = self.ttl;
+            m.retain(|_, (t, _)| t.elapsed() < ttl);
+            if m.len() >= self.max { if let Some(old) = m.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) { m.remove(&old); } }
+        }
+        m.insert(key, (Instant::now(), v));
+    }
+    pub fn len(&self) -> usize { self.m.lock().map(|m| m.len()).unwrap_or(0) }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+}
+/// Cache key for a badge target: the normalized target, or an error if it is malformed (so junk never reaches the cache).
+pub fn badge_key(input: &str) -> Result<String> {
+    if input.trim_start().to_ascii_lowercase().starts_with("ssh://") { let t = parse_ssh_target(input)?; return Ok(format!("ssh://{}:{}", t.host, t.port)); }
+    let t = parse_target(input)?;
+    Ok(format!("{}://{}:{}{}", t.scheme, t.host, t.port, t.path))
+}
+/// Badge value for a target: cached, or one check run (same guard and timeout as the caller's Opts).
+pub async fn badge_value(input: &str, o: &Opts, cache: &BadgeCache) -> Result<BadgeVal> {
+    let key = badge_key(input)?;
+    if let Some(v) = cache.get(&key) { return Ok(v); }
+    let v = BadgeVal::from_report(&check_url(input, o).await?);
+    cache.put(key, v);
+    Ok(v)
+}
+
+// ---------- ssh:// target: banner and SSH_MSG_KEXINIT only ----------
+// No authentication and no key exchange: the server sends its algorithm lists unencrypted right after the banner
+// (RFC 4253 sections 4.2 and 7.1). We send our banner, read the banner line and the first binary packet, and close.
+
+/// Ports the PUBLIC checker will probe for ssh://. The CLI (Guard::None / PrivateIps) has no such limit.
+pub const SSH_PUBLIC_PORTS: &[u16] = &[22];
+/// RFC 4253 section 6.1: implementations must handle packets up to 35000 bytes. Larger is refused before any allocation.
+const SSH_MAX_PACKET: usize = 35_000;
+const SSH_PQ_KEX: &[&str] = &["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"];
+const SSH_WEAK_KEX: &[&str] = &["diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KexInit { pub kex: Vec<String>, pub host_keys: Vec<String>, pub ciphers: Vec<String>, pub macs: Vec<String> }
+
+/// b = everything after the 4-byte packet_length: padding_length, payload, padding. Strict bounds, never panics.
+pub fn parse_kexinit(b: &[u8]) -> Result<KexInit> {
+    let pad = *b.first().ok_or_else(|| anyhow!("empty packet"))? as usize;
+    if pad < 4 { bail!("padding under 4 bytes"); }
+    let end = b.len().checked_sub(pad).filter(|e| *e > 1).ok_or_else(|| anyhow!("padding longer than the packet"))?;
+    let p = &b[1..end];
+    if p.first() != Some(&20) { bail!("first packet is not SSH_MSG_KEXINIT (type {})", p.first().copied().unwrap_or(0)); }
+    let mut r = p.get(17..).ok_or_else(|| anyhow!("KEXINIT shorter than its cookie"))?; // type + 16 cookie bytes
+    let mut lists: Vec<Vec<String>> = Vec::with_capacity(10);
+    for _ in 0..10 {
+        let len = u32::from_be_bytes(r.get(..4).ok_or_else(|| anyhow!("truncated name-list length"))?.try_into().unwrap()) as usize;
+        r = &r[4..];
+        if len > 16_384 || len > r.len() { bail!("name-list length {len} exceeds the packet"); }
+        let (raw, rest) = r.split_at(len);
+        r = rest;
+        if !raw.iter().all(|c| (0x21..=0x7e).contains(c) || *c == b',') { bail!("name-list contains non-printable bytes"); }
+        let names: Vec<String> = std::str::from_utf8(raw).unwrap_or("").split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        if names.len() > 256 || names.iter().any(|n| n.len() > 128) { bail!("name-list too long"); }
+        lists.push(names);
+    }
+    if r.len() < 5 { bail!("truncated KEXINIT tail"); }
+    let mut it = lists.into_iter();
+    let (kex, host_keys, ciphers) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+    let macs = it.nth(1).unwrap(); // skip the server-to-client cipher list
+    Ok(KexInit { kex, host_keys, ciphers, macs })
+}
+
+async fn ssh_more(s: &mut TcpStream, buf: &mut Vec<u8>, seen: &mut usize) -> Result<()> {
+    let mut tmp = [0u8; 1024];
+    let n = s.read(&mut tmp).await?;
+    if n == 0 { bail!("connection closed before the KEXINIT"); }
+    *seen += n;
+    if *seen > SSH_MAX_PACKET + 8192 { bail!("more data than a banner and one KEXINIT can hold"); }
+    buf.extend_from_slice(&tmp[..n]);
+    Ok(())
+}
+
+/// (banner line, parsed KEXINIT). Bounded by timeout to, 8 KiB before the banner and 35000 bytes of packet.
+pub async fn ssh_probe(addr: SocketAddr, to: Duration) -> Result<(String, KexInit)> {
+    tokio::time::timeout(to, async {
+        let mut s = TcpStream::connect(addr).await?;
+        s.write_all(b"SSH-2.0-unicomm-check\r\n").await?;
+        let (mut buf, mut seen) = (Vec::new(), 0usize);
+        let banner = loop {
+            if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = buf.drain(..=pos).collect();
+                let l = String::from_utf8_lossy(&line).trim_end().to_string();
+                if l.starts_with("SSH-") { break l; }
+                continue; // RFC 4253 4.2: a server may send other lines first
+            }
+            if buf.len() > 512 || seen > 8192 { bail!("no SSH banner"); }
+            ssh_more(&mut s, &mut buf, &mut seen).await?;
+        };
+        if banner.len() > 255 { bail!("SSH banner longer than 255 bytes"); }
+        if !(banner.starts_with("SSH-2.0-") || banner.starts_with("SSH-1.99-")) { bail!("not SSH protocol 2: {}", banner.chars().take(40).collect::<String>()); }
+        while buf.len() < 4 { ssh_more(&mut s, &mut buf, &mut seen).await?; }
+        let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        if !(12..=SSH_MAX_PACKET).contains(&len) { bail!("first packet length {len} is outside 12..={SSH_MAX_PACKET}: not a KEXINIT"); }
+        while buf.len() < 4 + len { ssh_more(&mut s, &mut buf, &mut seen).await?; }
+        Ok((banner, parse_kexinit(&buf[4..4 + len])?))
+    }).await.map_err(|_| anyhow!("no complete SSH KEXINIT within {}s", to.as_secs()))?
+}
+
+/// ssh://host[:port]; the port defaults to 22. Same host validation as the https targets.
+pub fn parse_ssh_target(input: &str) -> Result<Target> {
+    let s = input.trim();
+    let rest = if s.len() >= 6 && s[..6].eq_ignore_ascii_case("ssh://") { &s[6..] } else { bail!("not an ssh:// target") };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let explicit = if auth.starts_with('[') { auth.contains("]:") } else { auth.contains(':') };
+    let mut t = parse_target(&format!("https://{rest}"))?;
+    if !explicit { t.port = 22; }
+    t.scheme = "ssh".into();
+    t.path = "/".into();
+    Ok(t)
+}
+
+fn list_preview(v: &[String], n: usize) -> String { if v.len() > n { format!("{} (+{} more)", v[..n].join(", "), v.len() - n) } else { v.join(", ") } }
+
+/// Turn a probe outcome into a report (pure, so tests can feed it).
+pub fn ssh_report(target: &str, probe: Result<(String, KexInit)>) -> Report {
+    let (banner, k) = match probe {
+        Ok(x) => x,
+        Err(e) => return Report { target: target.into(), post_quantum: false, protocols: None, checks: vec![ck("ssh-reachable", "SSH banner and KEXINIT", Status::Fail, format!("{e:#}"), "check the host, the port and that an SSH 2 server answers there")] },
+    };
+    let mut checks = vec![ck("ssh-reachable", "SSH banner and KEXINIT", Status::Pass, format!("{banner}; {} key exchange algorithms offered", k.kex.len()), "")];
+    // ext-info-s and kex-strict-s are protocol markers, not algorithms
+    let algs: Vec<&String> = k.kex.iter().filter(|a| !a.starts_with("ext-info-") && !a.starts_with("kex-strict-")).collect();
+    let pq_pos = algs.iter().position(|a| SSH_PQ_KEX.contains(&a.as_str()));
+    let fix_pq = "OpenSSH 9.0+ offers sntrup761x25519-sha512 and 10.0+ mlkem768x25519-sha256 by default; set KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256 in sshd_config (and keep the client list in step)";
+    checks.push(match pq_pos {
+        Some(0) => ck("ssh-kex-pq", "SSH post-quantum key exchange", Status::Pass, format!("{} is first of {} (a client that offers it first will negotiate it)", algs[0], algs.len()), ""),
+        Some(i) => ck("ssh-kex-pq", "SSH post-quantum key exchange", Status::Warn, format!("{} offered but at position {} of {}; first is {}. Note: SSH negotiation follows the client's order, so this is about what the server lists first", algs[i], i + 1, algs.len(), algs[0]), fix_pq),
+        None => ck("ssh-kex-pq", "SSH post-quantum key exchange", Status::Fail, format!("no mlkem768x25519-sha256 or sntrup761x25519-sha512 among {} algorithms (first: {}): harvest-now-decrypt-later exposure for SSH sessions", algs.len(), algs.first().map(|s| s.as_str()).unwrap_or("none")), fix_pq),
+    });
+    let weak: Vec<&str> = algs.iter().map(|a| a.as_str()).filter(|a| SSH_WEAK_KEX.contains(a)).collect();
+    checks.push(if weak.is_empty() { ck("ssh-kex-weak", "SSH weak key exchange", Status::Pass, "no SHA-1 based key exchange offered", "") }
+        else { ck("ssh-kex-weak", "SSH weak key exchange", Status::Warn, format!("offers SHA-1 key exchange: {}", weak.join(", ")), "remove diffie-hellman-*-sha1 from KexAlgorithms") });
+    let modern = k.host_keys.iter().any(|h| h == "ssh-ed25519" || h.starts_with("ecdsa-sha2-") || h == "rsa-sha2-256" || h == "rsa-sha2-512" || h.starts_with("sk-"));
+    let legacy: Vec<&str> = k.host_keys.iter().map(|s| s.as_str()).filter(|h| *h == "ssh-rsa" || *h == "ssh-dss").collect();
+    checks.push(if !modern { ck("ssh-hostkey", "SSH host key algorithms", Status::Fail, format!("no modern host key algorithm: {}", list_preview(&k.host_keys, 8)), "enable ssh-ed25519 or rsa-sha2-512") }
+        else if !legacy.is_empty() { ck("ssh-hostkey", "SSH host key algorithms", Status::Warn, format!("{} (legacy SHA-1/DSA offered: {}). Host keys are classical today: PQ host keys are not standardized in SSH yet", list_preview(&k.host_keys, 8), legacy.join(", ")), "drop ssh-rsa and ssh-dss from HostKeyAlgorithms") }
+        else { ck("ssh-hostkey", "SSH host key algorithms", Status::Pass, format!("{} (classical: PQ host keys are not standardized in SSH yet)", list_preview(&k.host_keys, 8)), "") });
+    checks.push(ck("ssh-ciphers", "SSH ciphers and MACs", Status::Info, format!("ciphers: {}; macs: {}", list_preview(&k.ciphers, 6), list_preview(&k.macs, 4)), ""));
+    let protocols = json!({"ssh": {"banner": banner, "kex_algorithms": k.kex, "host_key_algorithms": k.host_keys,
+        "mlkem768x25519_offered": k.kex.iter().any(|a| a == "mlkem768x25519-sha256"), "sntrup761x25519_offered": k.kex.iter().any(|a| a.starts_with("sntrup761x25519-sha512")),
+        "pq_preferred": pq_pos == Some(0),
+        "note": "read from the unencrypted SSH_MSG_KEXINIT: what the server offers, not what a given client negotiates; no authentication was attempted"}});
+    Report { target: target.into(), post_quantum: pq_pos == Some(0), protocols: Some(protocols), checks }
+}
+
+/// unicomm check ssh://host[:22]. Strict guard: public IPs only and port 22 only (see SSH_PUBLIC_PORTS).
+pub async fn check_ssh(input: &str, o: &Opts) -> Result<Report> {
+    let t = parse_ssh_target(input)?;
+    let to = o.timeout.min(Duration::from_secs(5));
+    let tgt = format!("ssh://{}:{}", if t.host.contains(':') { format!("[{}]", t.host) } else { t.host.clone() }, t.port);
+    let inner = async {
+        let addr = resolve(&t, o.guard, o.timeout / 4).await?;
+        Ok::<_, anyhow::Error>(ssh_probe(addr, to).await)
+    };
+    match tokio::time::timeout(o.timeout, inner).await {
+        Ok(r) => Ok(ssh_report(&tgt, r?)),
+        Err(_) => Ok(ssh_report(&tgt, Err(anyhow!("no answer within {}s", o.timeout.as_secs())))),
+    }
 }
 
 #[cfg(test)]

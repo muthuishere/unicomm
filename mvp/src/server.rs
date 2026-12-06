@@ -293,7 +293,7 @@ fn app_router() -> Router {
         .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/metrics", get(metrics))
         .route("/room/{name}", get(room)).route("/site.json", get(site_info));
     let r = playground_routes(r);
-    let r = if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
+    let r = if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/badge", get(web_badge)).route("/api/badge.json", get(web_badge_json)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
     else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) };
     if public() { r.layer(axum::middleware::from_fn(jail_gate)) } else { r }
 }
@@ -370,6 +370,30 @@ async fn web_check(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) 
     let o = unicomm_check::Opts { policy, ws_path: q.get("ws").cloned(), timeout: WEB_TIMEOUT, guard: unicomm_check::Guard::Strict };
     match unicomm_check::check_url(&url, &o).await { Ok(r) => web_json(http::StatusCode::OK, r.json()), Err(e) => refused(e) }
 }
+// Badge: cached 10 min per target (bounded). A cache hit costs nothing, so it skips the limiter and the slot (README embeds
+// arrive through a few proxy IPs); a miss runs one check behind the same limiter, slot, guard and timeout as /api/check.
+static BADGE_CACHE: std::sync::LazyLock<unicomm_check::BadgeCache> = std::sync::LazyLock::new(|| unicomm_check::BadgeCache::new(std::time::Duration::from_secs(600), 512));
+async fn badge_resp(q: Q, peer: Option<Extension<PeerIp>>, shields: bool) -> axum::response::Response {
+    let fail = |st: http::StatusCode, msg: &str| -> axum::response::Response {
+        if shields { return web_json(st, serde_json::json!({"schemaVersion": 1, "label": "post-quantum", "message": msg, "color": "lightgrey", "isError": true})); }
+        (st, [(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-store"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], unicomm_check::badge_error_svg(msg)).into_response()
+    };
+    let target = match q.get("target") { Some(t) if t.len() <= 300 => t.clone(), _ => return fail(http::StatusCode::BAD_REQUEST, "bad target") };
+    let key = match unicomm_check::badge_key(&target) { Ok(k) => k, Err(_) => return fail(http::StatusCode::BAD_REQUEST, "bad target") };
+    let v = match BADGE_CACHE.get(&key) {
+        Some(v) => v,
+        None => {
+            let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return if r.status() == http::StatusCode::TOO_MANY_REQUESTS { fail(r.status(), "rate limited") } else { fail(http::StatusCode::SERVICE_UNAVAILABLE, "busy") } };
+            let o = unicomm_check::Opts { timeout: WEB_TIMEOUT, guard: unicomm_check::Guard::Strict, ..Default::default() };
+            match unicomm_check::badge_value(&target, &o, &BADGE_CACHE).await { Ok(v) => v, Err(_) => return fail(http::StatusCode::BAD_REQUEST, "refused") }
+        }
+    };
+    let cc = (header::CACHE_CONTROL, "public, max-age=600");
+    if shields { return (http::StatusCode::OK, [(header::CONTENT_TYPE, "application/json"), cc, (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], v.shields_json().to_string()).into_response(); }
+    (http::StatusCode::OK, [(header::CONTENT_TYPE, "image/svg+xml"), cc, (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], v.svg()).into_response()
+}
+async fn web_badge(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response { badge_resp(axum::extract::Query(q), peer, false).await }
+async fn web_badge_json(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response { badge_resp(axum::extract::Query(q), peer, true).await }
 async fn web_request(peer: Option<Extension<PeerIp>>, body: String) -> axum::response::Response {
     if body.len() > 128 * 1024 { return web_err(http::StatusCode::PAYLOAD_TOO_LARGE, "BAD_REQUEST", "request body too large"); }
     let spec = match serde_json::from_str::<serde_json::Value>(&body).map_err(anyhow::Error::from).and_then(|v| unicomm_web::parse_spec(&v)) { Ok(s) => s, Err(e) => return web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", &format!("{e:#}")) };
