@@ -82,6 +82,10 @@ async fn app(mut req: Request<Incoming>, st: Arc<App>) -> Result<Response<Body>,
             let chunks: Vec<_> = (0..n.div_ceil(chunk.len())).map(|i| { let len = (n - i * chunk.len()).min(chunk.len()); Ok::<_, io::Error>(http_body::Frame::data(chunk.slice(..len))) }).collect();
             Response::builder().header("content-length", n).body(BodyExt::boxed(StreamBody::new(futures_util::stream::iter(chunks)))).unwrap()
         }
+        "/stall" => {
+            let s = futures_util::stream::once(async { Ok::<_, io::Error>(http_body::Frame::data(Bytes::from_static(b"first;"))) }).chain(futures_util::stream::pending());
+            Response::new(BodyExt::boxed(StreamBody::new(s)))
+        }
         "/gate" => { let _ = st.gate.acquire().await.map(|p| p.forget()); Response::new(full("released")) }
         "/upload" => {
             let n = req.into_body().collect().await.map(|c| c.to_bytes().len()).unwrap_or(0);
@@ -301,6 +305,85 @@ async fn revoke_cuts_the_session_at_once_and_blocks_the_redial() {
     assert!(t2.elapsed() < Duration::from_millis(500));
     assert_eq!(dial(&g.r, "rosa", &tok).await.err().map(|e| e.0), Some(401), "the old token cannot redial");
     eprintln!("revoke -> session gone in {cut:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoke_fails_requests_and_streams_in_flight_at_once() {
+    // yamux never wakes the readers of streams still open after a graceful close; the guarded streams must fail instead
+    let g = rig(|_| {}).await;
+    let c = tunnel(&g, "rosa").await;
+    let addr = g.r.public_addr.unwrap();
+    // one request waiting for its response head, one streaming a body that never ends
+    let head = tokio::spawn(async move {
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.unwrap();
+        tokio::spawn(conn);
+        let t = Instant::now();
+        let r = tx.send_request(Request::get("/gate").header("host", "rosa.tunnel.test").body(Full::new(Bytes::new())).unwrap()).await;
+        (r.map(|r| r.status()).ok(), t.elapsed())
+    });
+    let body = tokio::spawn(async move {
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.unwrap();
+        tokio::spawn(conn);
+        let resp = tx.send_request(Request::get("/stall").header("host", "rosa.tunnel.test").body(Full::new(Bytes::new())).unwrap()).await.unwrap();
+        let mut b = resp.into_body();
+        assert_eq!(b.frame().await.unwrap().unwrap().into_data().unwrap(), "first;");
+        let t = Instant::now();
+        let end = b.frame().await; // pending forever unless the relay cuts it
+        (end.is_none() || end.is_some_and(|e| e.is_err()), t.elapsed())
+    });
+    for _ in 0..200 { if c.st.hits.load(SeqCst) >= 2 { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+    assert_eq!(c.st.hits.load(SeqCst), 2);
+    tokens::revoke(&g.file, "rosa").unwrap();
+    let (st, took) = tokio::time::timeout(Duration::from_secs(5), head).await.expect("head request hung after the revoke").unwrap();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert!(st.is_none_or(|s| s == StatusCode::BAD_GATEWAY || s == StatusCode::NOT_FOUND), "{st:?}");
+    let (cut, took) = tokio::time::timeout(Duration::from_secs(5), body).await.expect("streaming body hung after the revoke").unwrap();
+    assert!(cut && took < Duration::from_secs(4), "{cut} {took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_tunnel_is_held_for_a_redial_but_a_revoked_one_is_not() {
+    let g = rig(|c| c.limits.hold = Duration::from_secs(5)).await;
+    let tok = tokens::add(&g.file, "rosa").unwrap();
+    wait_known(&g, "rosa").await;
+    let c = dial(&g.r, "rosa", &tok).await.unwrap();
+    for _ in 0..200 { if matches!(g.r.hub().lookup("rosa"), relay::session::Lookup::Live(_)) { break; } tokio::time::sleep(Duration::from_millis(5)).await; }
+    // the client drops: a visitor waits for the redial and gets served by it
+    c.task.abort();
+    drop(c);
+    for _ in 0..200 { if matches!(g.r.hub().lookup("rosa"), relay::session::Lookup::None) { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+    let waiter = { let (addr, host) = (g.r.public_addr.unwrap(), "rosa.tunnel.test"); tokio::spawn(async move {
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.unwrap();
+        tokio::spawn(conn);
+        let t = Instant::now();
+        let st = tx.send_request(Request::get("/").header("host", host).body(Full::new(Bytes::new())).unwrap()).await.unwrap().status();
+        (st, t.elapsed())
+    }) };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _c2 = dial(&g.r, "rosa", &tok).await.unwrap();
+    let (st, took) = waiter.await.unwrap();
+    assert_eq!(st, 200, "held visitor served after the redial");
+    assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(3), "{took:?}");
+    // now drop again and revoke while a visitor is waiting: released at once with 404, not after the 5 s hold
+    for _ in 0..200 { if matches!(g.r.hub().lookup("rosa"), relay::session::Lookup::Live(_)) { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+    g.r.hub().sessions().into_iter().for_each(|s| s.close());
+    for _ in 0..200 { if matches!(g.r.hub().lookup("rosa"), relay::session::Lookup::None) { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+    let waiter = { let (addr, host) = (g.r.public_addr.unwrap(), "rosa.tunnel.test"); tokio::spawn(async move {
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.unwrap();
+        tokio::spawn(conn);
+        let t = Instant::now();
+        let st = tx.send_request(Request::get("/").header("host", host).body(Full::new(Bytes::new())).unwrap()).await.unwrap().status();
+        (st, t.elapsed())
+    }) };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokens::revoke(&g.file, "rosa").unwrap();
+    let (st, took) = waiter.await.unwrap();
+    assert_eq!(st, 404);
+    assert!(took < Duration::from_secs(2), "revoked name was held for {took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

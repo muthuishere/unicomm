@@ -202,6 +202,7 @@ where
     };
 
     let r = drive(conn, rx).await;
+    session.kill_streams();
     watcher.abort();
     st.hub.remove(&session);
     st.metrics.sessions.fetch_sub(1, Ordering::Relaxed);

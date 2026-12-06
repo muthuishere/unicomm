@@ -137,6 +137,45 @@ fn scrub(h: &mut HeaderMap, list: &[&str], keep_upgrade: bool) {
     if let Some(u) = up { h.insert(header::UPGRADE, u); h.insert(header::CONNECTION, HeaderValue::from_static("Upgrade")); }
 }
 
+/// A yamux stream that fails (instead of hanging) once its session is gone: after a graceful close the yamux crate never
+/// wakes the readers of streams that were still open, so an in-flight request on a revoked or replaced session would wait
+/// for its deadline, and a live SSE or WebSocket pipe for the whole stream limit.
+struct Guarded { inner: yamux::Stream, token: tokio_util::sync::CancellationToken, gone: std::pin::Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>> }
+
+impl Guarded {
+    fn new(inner: yamux::Stream, token: tokio_util::sync::CancellationToken) -> Guarded {
+        Guarded { inner, gone: Box::pin(token.clone().cancelled_owned()), token }
+    }
+    /// True once the session is gone; registers the waker otherwise.
+    fn dead(&mut self, cx: &mut std::task::Context<'_>) -> bool {
+        if self.token.is_cancelled() { return true; }
+        let _ = std::future::Future::poll(self.gone.as_mut(), cx);
+        self.token.is_cancelled()
+    }
+}
+
+fn aborted() -> std::io::Error { std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "tunnel session closed") }
+
+impl futures_util::io::AsyncRead for Guarded {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut [u8]) -> std::task::Poll<std::io::Result<usize>> {
+        if self.dead(cx) { return std::task::Poll::Ready(Err(aborted())); }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl futures_util::io::AsyncWrite for Guarded {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        if self.dead(cx) { return std::task::Poll::Ready(Err(aborted())); }
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if self.dead(cx) { return std::task::Poll::Ready(Err(aborted())); }
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_close(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_close(cx)
+    }
+}
+
 /// The yamux slot lives until the stream is gone, and for an upgraded connection until the pipe ends.
 struct Held(#[allow(dead_code)] OwnedSemaphorePermit);
 
@@ -207,9 +246,10 @@ pub async fn handle(mut req: Request<Incoming>, peer: IpAddr, st: Arc<State>, tc
     let mut rate_checked = false;
     let mut waited = Duration::ZERO;
     for _ in 0..2 {
-        let (s, h) = session_for(&st, &name).await;
+        // A hold for a redial must not outlive the name: revoking it frees visitors at once.
+        let (s, h) = tokio::select! { r = session_for(&st, &name) => r, _ = revoked(&st, &name) => (None, Duration::ZERO) };
         waited += h;
-        let Some(s) = s else { return offline(&st, html, &name) };
+        let Some(s) = s else { return offline_or_gone(&st, html, &name) };
         if !rate_checked {
             if !s.allow() { m.req_rate_limited.fetch_add(1, Relaxed); return notice(html, 429, "rate_limited", "Slow down", "This tunnel is receiving too many requests. Please wait a minute."); }
             rate_checked = true;
@@ -248,7 +288,7 @@ pub async fn handle(mut req: Request<Incoming>, peer: IpAddr, st: Arc<State>, tc
     }
     let out = Request::from_parts(parts, ReqBody::new(body, req_cap, over.clone()));
 
-    let io = TokioIo::new(stream.compat());
+    let io = TokioIo::new(Guarded::new(stream, session.gone.clone()).compat());
     let Ok((mut sender, conn)) = hyper::client::conn::http1::Builder::new().handshake::<_, ReqBody>(io).await else { return offline(&st, html, &name) };
     m.streams.fetch_add(1, Relaxed);
     {
@@ -307,6 +347,23 @@ pub async fn handle(mut req: Request<Incoming>, peer: IpAddr, st: Arc<State>, tc
     m.req_forwarded.fetch_add(1, Relaxed);
     let deadline = tokio::time::Instant::now() + tc.stream_max;
     Response::from_parts(rp, RespBody::Stream { inner: rbody, left: resp_cap, deadline: tokio::time::sleep_until(deadline), done: Done::new(st, t0) })
+}
+
+/// Resolves when the registry no longer knows `name`; never for other auth modes.
+async fn revoked(st: &State, name: &str) {
+    let Auth::Tokens(t) = &st.auth else { return std::future::pending().await };
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !t.known(name) { return; }
+    }
+}
+
+/// No session: a name the registry no longer knows (revoked while the visitor waited) is a 404, a known one is offline.
+fn offline_or_gone(st: &State, html: bool, name: &str) -> Response<RespBody> {
+    if let Auth::Tokens(t) = &st.auth {
+        if !t.known(name) { st.metrics.req_not_found.fetch_add(1, Relaxed); return notice(html, 404, "no_such_tunnel", "No such tunnel", &format!("There is no tunnel called {name}.")); }
+    }
+    offline(st, html, name)
 }
 
 fn offline(st: &State, html: bool, name: &str) -> Response<RespBody> {
