@@ -54,6 +54,14 @@ enum Cmd {
     /// Shop relay data plane (and `relay tokens ...`). Run `unicomm relay --help`
     #[command(disable_help_flag = true)]
     Relay { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// gRPC client: call, list, describe (PQ TLS, h2, reflection, streaming)
+    Grpc { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// Codecs: encode/decode json, protobuf, flatbuffers, msgpack, cbor and the UniComm wire envelope
+    Codec { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// Raw transports: send/listen over tcp, udp, unix, npipe, stdio with optional framing
+    Net { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// Raw quic:// streams and datagrams, and webtransport://
+    Quic { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
     /// API-to-API PQ proxy: `proxy 8080` wraps local port 8080 in PQ TLS; `proxy https://api.example:8446` lets a plain local app reach a PQ API
     Proxy {
         /// Local port, http://host:port (serve over PQ TLS) or https://remote (connect: plain local listener -> PQ TLS)
@@ -708,6 +716,10 @@ fn main() -> Result<()> {
         Cmd::Cert { op: CertOp::Import { src, out, name } } => bundle_import(&src, out, name),
         Cmd::Curl { args } => { tokio::runtime::Runtime::new()?.block_on(unicomm_core::curl::main_with(args)); Ok(()) }
         Cmd::Server { args } => { let mut a = vec!["unicomm server".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::server::run(a)) }
+        Cmd::Grpc { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::grpc::run(args)),
+        Cmd::Codec { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::codec::run(args)),
+        Cmd::Net { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::transport::run(args)),
+        Cmd::Quic { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::quicraw::run(args)),
         Cmd::Relay { args } => { let mut a = vec!["unicomm relay".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::relay_cli::run(a)) }
         Cmd::Update { check, version } => update(check, version, cli.dry_run),
         Cmd::Proxy { target, listen, policy, cert, key, cert_dir, client_ca, http3, tcp, connect, metrics_path, cacert, server_name } => {

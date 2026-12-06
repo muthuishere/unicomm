@@ -39,6 +39,13 @@ tower-service = "0.3.3"
 x509-parser = "0.18.1"
 yamux = "0.14"
 tokio-util = { version = "0.7", features = ["compat"] }
+prost = "0.14"
+prost-types = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+flatbuffers = "25"
+rmp-serde = "1"
+ciborium = "0.2"
+serde = { version = "1", features = ["derive"] }
 
 [[bin]]
 name = "unicomm-relay"

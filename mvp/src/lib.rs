@@ -2,6 +2,12 @@
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
 use std::sync::Arc;
 
+pub mod grpc;
+pub mod grpc_server;
+pub mod codec;
+pub mod transport;
+pub mod quicraw;
+
 pub const HTTP_PORT: u16 = 8088;       // plain HTTP (demo only, --demo-insecure)
 pub const DEFAULT_PORT: u16 = 8443;    // HTTPS + HTTP/3, policy hybrid by default (server flag --policy overrides)
 /// Back-compat name for the default port (8443). It is no longer PQ-only: see PQ_REQUIRED_PORT.
