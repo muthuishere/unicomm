@@ -202,7 +202,7 @@ nav a[aria-current=page]{box-shadow:inset 2px 0 0 var(--acc);background:var(--gl
 <div class="card"><div class="row"><div><label for="chat-room">Room</label><input id="chat-room" value="lobby" style="width:140px" class="in"></div><div><label for="chat-name">Name</label><input id="chat-name" placeholder="your name" style="width:140px" class="in"></div><div><button class="run" onclick="chatJoin()">Join</button></div><span id="chat-st"></span></div>
 <div id="chat-log" class="chat-log" role="log" aria-live="polite"></div>
 <div class="row"><div class="f" style="flex:3"><label for="chat-msg">Message</label><input id="chat-msg" placeholder="message" style="width:100%" class="in" onkeydown="if(event.key==='Enter')chatSend()"></div><div><button class="run" onclick="chatSend()">Send</button></div></div></div>
-<p class="note">Rooms live in memory on the server, are capped at 50 people, and keep no history. Don't send anything private: this is a public demo.</p></section>
+<p class="note">Rooms live in memory on the server, are capped at 50 people, close by themselves after 5 minutes, and keep no history. Don't send anything private: this is a public demo.</p></section>
 
 <section id="webrtc"><h2>WebRTC video call</h2>
 <p class="lead">Two browsers, one room code. Signaling (offer, answer, ICE) goes over UniComm WSS, which is post-quantum. A data channel carries chat directly between the peers.</p>
@@ -482,7 +482,7 @@ async function runSpeed(){const o=$("speed-out");o.innerHTML=pill("mut","downloa
 let chatWs;function chatLine(h){const l=$("chat-log");l.insertAdjacentHTML("beforeend","<div>"+h+"</div>");l.scrollTop=1e9}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function chatJoin(){if(chatWs)chatWs.close();const room=$("chat-room").value.replace(/[^\w-]/g,"")||"lobby";chatWs=new WebSocket((onHttps?"wss://":"ws://")+location.host+"/room/chat-"+room);
- chatWs.onmessage=e=>{const d=JSON.parse(e.data);if(d.type==="welcome"){$("chat-st").innerHTML=pill(d.post_quantum?"ok":"warn","you: "+d.key_exchange)+" "+d.peers+" others here";return}
+ chatWs.onmessage=e=>{const d=JSON.parse(e.data);if(d.type==="expired"){chatLine('<span class="note">room closed after 5 minutes: press Join to start again</span>');$("chat-st").textContent="closed";return}if(d.type==="welcome"){$("chat-st").innerHTML=pill(d.post_quantum?"ok":"warn","you: "+d.key_exchange)+" "+d.peers+" others here";return}
   if(d.type==="join"){chatLine('<span class="note">someone joined ('+esc(d.key_exchange)+")</span>");return}if(d.type==="leave"){chatLine('<span class="note">someone left</span>');return}
   const m=d.msg||{};chatLine(pill(d.post_quantum?"ok":"warn",d.post_quantum?"PQ":"classical")+" <b>"+esc(m.name||"anon")+"</b>: "+esc(m.text||""))};
  chatWs.onclose=()=>$("chat-st").innerHTML=pill("mut","disconnected")}
@@ -495,7 +495,7 @@ async function rtcStart(cam){const room=$("rtc-room").value.replace(/[^\w-]/g,""
  pc.onicecandidate=e=>{if(e.candidate)sig.send(JSON.stringify({type:"ice",c:e.candidate}))};
  pc.onconnectionstatechange=()=>{$("rtc-st").innerHTML+=" "+pill(pc.connectionState==="connected"?"ok":"mut","peer "+pc.connectionState)};
  sig=new WebSocket((onHttps?"wss://":"ws://")+location.host+"/room/rtc-"+room);
- sig.onmessage=async e=>{const d=JSON.parse(e.data);if(d.type==="welcome"){$("rtc-st").innerHTML=pill(d.post_quantum?"ok":"warn","signaling: "+d.key_exchange);if(d.peers>0){bindDc(pc.createDataChannel("chat"));const o=await pc.createOffer();await pc.setLocalDescription(o);sig.send(JSON.stringify({type:"sdp",d:pc.localDescription}));rlog("sent offer")}else rlog("waiting for the other side… share the link below");return}
+ sig.onmessage=async e=>{const d=JSON.parse(e.data);if(d.type==="expired"){rlog("signaling room closed after 5 minutes");return}if(d.type==="welcome"){$("rtc-st").innerHTML=pill(d.post_quantum?"ok":"warn","signaling: "+d.key_exchange);if(d.peers>0){bindDc(pc.createDataChannel("chat"));const o=await pc.createOffer();await pc.setLocalDescription(o);sig.send(JSON.stringify({type:"sdp",d:pc.localDescription}));rlog("sent offer")}else rlog("waiting for the other side… share the link below");return}
   const m=d.msg;if(!m)return;if(m.type==="sdp"){await pc.setRemoteDescription(m.d);rlog("got "+m.d.type+" (via "+d.key_exchange+")");if(m.d.type==="offer"){const a=await pc.createAnswer();await pc.setLocalDescription(a);sig.send(JSON.stringify({type:"sdp",d:pc.localDescription}));rlog("sent answer")}}else if(m.type==="ice"){try{await pc.addIceCandidate(m.c)}catch(e){}}}}
 function bindDc(c){dc=c;dc.onopen=()=>rlog("data channel open (peer-to-peer)");dc.onmessage=e=>rlog("peer: "+e.data)}
 function rtcSend(){const t=$("rtc-msg").value;if(dc&&dc.readyState==="open"){dc.send(t);rlog("me: "+t);$("rtc-msg").value=""}}

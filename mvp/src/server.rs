@@ -130,8 +130,12 @@ async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSoc
         let hello = serde_json::json!({"type": "welcome", "id": id, "peers": tx.receiver_count() - 1, "key_exchange": c.group, "post_quantum": c.pq, "protocol": "WebSocket over TLS"});
         if s.send(Message::Text(hello.to_string().into())).await.is_err() { return; }
         let _ = tx.send((id, serde_json::json!({"type": "join", "from": id, "key_exchange": c.group, "post_quantum": c.pq}).to_string()));
+        // every room connection closes by itself after 5 minutes (public demo; keeps rooms and sockets from piling up)
+        let deadline = tokio::time::sleep(std::time::Duration::from_secs(300));
+        tokio::pin!(deadline);
         loop {
             tokio::select! {
+                _ = &mut deadline => { let _ = s.send(Message::Text(serde_json::json!({"type": "expired", "reason": "rooms close after 5 minutes"}).to_string().into())).await; break }
                 m = s.recv() => match m {
                     Some(Ok(Message::Text(t))) => {
                         // stamp the sender; the payload stays the client's JSON
@@ -269,8 +273,53 @@ fn app_router() -> Router {
         .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/metrics", get(metrics))
         .route("/room/{name}", get(room)).route("/site.json", get(site_info));
     let r = playground_routes(r);
-    if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
-    else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) }
+    let r = if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
+    else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) };
+    if public() { r.layer(axum::middleware::from_fn(jail_gate)) } else { r }
+}
+// ---- jail (public mode): repeat abusers get 401 for a while. In memory only; counts strikes per IP, never stores anything else. ----
+// Strikes: 429 from a tool route = 2, 404 or a refused (400) tool request = 1. 10 strikes in 10 minutes = banned 30 minutes
+// (401, Retry-After). Loopback is never jailed. Table is capped so a flood of addresses cannot grow it without bound.
+struct JailEntry { since: std::time::Instant, strikes: u32, banned_until: Option<std::time::Instant> }
+static JAIL: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, JailEntry>>> = std::sync::LazyLock::new(Default::default);
+const JAIL_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+const JAIL_BAN: std::time::Duration = std::time::Duration::from_secs(1800);
+const JAIL_LIMIT: u32 = 10;
+fn jail_strike(ip: std::net::IpAddr, weight: u32) {
+    if ip.is_loopback() { return; }
+    let now = std::time::Instant::now();
+    let Ok(mut m) = JAIL.lock() else { return };
+    if m.len() > 20_000 { m.retain(|_, e| e.banned_until.is_some_and(|u| u > now) || now.duration_since(e.since) < JAIL_WINDOW); if m.len() > 20_000 { return; } }
+    let e = m.entry(ip).or_insert(JailEntry { since: now, strikes: 0, banned_until: None });
+    if now.duration_since(e.since) >= JAIL_WINDOW { e.since = now; e.strikes = 0; }
+    e.strikes += weight;
+    if e.strikes >= JAIL_LIMIT && e.banned_until.is_none_or(|u| u <= now) { e.banned_until = Some(now + JAIL_BAN); e.strikes = 0; bump("jail_bans".to_string()); println!("{}", serde_json::json!({"event": "jail_ban", "peer": ip.to_string(), "seconds": JAIL_BAN.as_secs()})); }
+}
+fn jail_left(ip: std::net::IpAddr) -> Option<u64> {
+    let now = std::time::Instant::now();
+    let m = JAIL.lock().ok()?;
+    m.get(&ip).and_then(|e| e.banned_until).and_then(|u| u.checked_duration_since(now)).map(|d| d.as_secs() + 1)
+}
+async fn jail_gate(peer: Option<Extension<PeerIp>>, req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let ip = peer.map(|p| p.0.0);
+    if let Some(ip) = ip {
+        if let Some(left) = jail_left(ip) {
+            bump("jail_refused".to_string());
+            let mut r = web_err(http::StatusCode::UNAUTHORIZED, "JAILED", "too many bad requests from this address; try again later");
+            if let Ok(v) = left.to_string().parse() { r.headers_mut().insert(header::RETRY_AFTER, v); }
+            return r;
+        }
+    }
+    let is_api = req.uri().path().starts_with("/api/");
+    let resp = next.run(req).await;
+    if let Some(ip) = ip {
+        match resp.status() {
+            http::StatusCode::NOT_FOUND => jail_strike(ip, 1),
+            http::StatusCode::BAD_REQUEST if is_api => jail_strike(ip, 1),
+            _ => {}
+        }
+    }
+    resp
 }
 // ---- public web tools (public mode only): check, request, cbom, compare. SSRF guard = check::Guard::Strict. ----
 static WEB_LIMIT: std::sync::OnceLock<unicomm_check::RateLimiter> = std::sync::OnceLock::new();
@@ -284,6 +333,7 @@ fn web_err(status: http::StatusCode, code: &str, msg: &str) -> axum::response::R
 fn web_admit(peer: Option<Extension<PeerIp>>) -> Result<tokio::sync::SemaphorePermit<'static>, axum::response::Response> {
     let ip = peer.map(|p| p.0.0).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
     if !WEB_LIMIT.get_or_init(|| unicomm_check::RateLimiter::new(20, std::time::Duration::from_secs(60))).allow(ip) {
+        jail_strike(ip, 2);
         return Err(web_err(http::StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", "too many requests from this address (20 per minute)"));
     }
     WEB_SLOTS.try_acquire().map_err(|_| web_err(http::StatusCode::SERVICE_UNAVAILABLE, "BUSY", "3 checks are already running; try again in a few seconds"))
@@ -758,5 +808,22 @@ mod playground_tests {
         assert!(pg_run("sign", &json!({"message": "x".repeat(5000)})).is_err());
         assert!(pg_run("keygen", &json!({})).is_err(), "the playground must not generate keys for visitors");
         assert!(pg_run("sign", &json!({"message": "m", "private_key": "AAAA"})).is_ok(), "an extra private_key field is ignored, never used");
+    }
+}
+
+#[cfg(test)]
+mod jail_tests {
+    use super::*;
+    #[test]
+    fn repeated_strikes_ban_and_loopback_is_exempt() {
+        let ip: std::net::IpAddr = "203.0.113.77".parse().unwrap();
+        assert!(jail_left(ip).is_none());
+        for _ in 0..9 { jail_strike(ip, 1); }
+        assert!(jail_left(ip).is_none(), "9 strikes must not ban");
+        jail_strike(ip, 1);
+        assert!(jail_left(ip).is_some_and(|s| s > 1700), "10 strikes ban for ~30 minutes");
+        let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        for _ in 0..50 { jail_strike(lo, 2); }
+        assert!(jail_left(lo).is_none());
     }
 }
