@@ -30,7 +30,7 @@ impl Upstream {
     async fn opts(&self) -> Result<CallOptions> {
         let mut o = self.base.clone();
         if let Some(c) = &self.cred {
-            let host = crate::grpc::client::split_host_port(&self.target)?.0;
+            let host = super::http::split_host_port(&self.target)?.0;
             let inj = c.inject(&host).await?;
             for (k, v) in inj.metadata.into_iter().chain(inj.headers) { o.metadata.push((k.to_ascii_lowercase(), v)); }
         }
@@ -176,7 +176,8 @@ pub fn load_config(path: &str) -> Result<GrpcConfig> {
             if let Some(ms) = v.get("methods").and_then(|m| m.as_object()) {
                 for (k, mv) in ms {
                     let Some(h) = mv.get("http") else { continue };
-                    let hdrs = h.get("headers").and_then(|x| x.as_object()).map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
+                    let mut hdrs: Vec<(String, String)> = vec![];
+                    if let Some(o) = h.get("headers").and_then(|x| x.as_object()) { for (k, v) in o { hdrs.push((k.clone(), super::auth::expand_ref_value(v.as_str().unwrap_or("")).with_context(|| format!("header {k} of the config"))?)); } }
                     maps.insert(k.clone(), HttpMap { method: h.get("method").and_then(|x| x.as_str()).unwrap_or("POST").to_string(), url: h.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string(), headers: hdrs, body: h.get("body").and_then(|x| x.as_str()).map(String::from) });
                 }
             }

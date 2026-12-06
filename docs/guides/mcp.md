@@ -59,7 +59,7 @@ The server speaks the 2026-07-28 and the legacy (2025-11-25, 2025-06-18) streama
 | `mtls:CERT_FILE:KEY_FILE` | client certificate for HTTP/OpenAPI upstreams |
 | `sec:NAME` (or `ENVVAR` position: `sec:NAME`) | the value comes from the `sec` vault (`sec get NAME --out FILE` into a private temp file; set `UNICOMM_SEC_BIN` to use another binary) |
 
-Rules: a literal secret on the command line is refused (the error does not repeat it); a config file whose secret-looking keys hold anything but `$ENV`, `env:NAME` or `sec:NAME` is rejected (`--mcp-config`, `unicomm-grpc.json`, `--policy-file`, `--auth-file`); a credential is sent only to the host of its source (an OpenAPI document whose `servers[0]` is another host is refused unless `--base-url` says so; redirects are not followed); every tool result, error and log line is redacted (raw, base64, URL and hex forms); OpenAPI parameters that carry credentials are removed from the tool schema.
+Rules: a literal secret on the command line is refused (the error does not repeat it); a config file whose secret-looking keys hold anything but `$ENV`, `env:NAME` or `sec:NAME` is rejected (`--mcp-config`, `unicomm-grpc.json`, `--policy-file`, `--auth-file`); a credential is sent only to the host of its source (an OpenAPI document whose `servers[0]` is another host is refused unless `--base-url` says so; redirects are not followed; a client certificate belongs to its own source only); every tool result, error and log line is redacted (raw, base64, URL and hex forms); OpenAPI parameters that carry credentials are removed from the tool schema.
 
 ## Access control for `--listen`
 
@@ -68,14 +68,16 @@ Rules: a literal secret on the command line is refused (the error does not repea
 | (default) | binds loopback; only loopback `Host` names answer (DNS-rebinding protection); a browser `Origin` other than the page's own or `--allow-origin` gets 403; a non-loopback bind needs a token |
 | `--require-token ENVVAR` | bearer token for MCP clients (401 + `WWW-Authenticate` otherwise) |
 | `--policy-file f.json` | `{"tokens": {"alice": {"token": "env:ALICE_TOKEN", "allow": ["pkg_Svc_Get*"], "deny": []}}}`: per-token tool allow/deny globs |
-| `--tls [--cert F --key F]` | serve over TLS with the UniComm policy (hybrid: X25519MLKEM768 first); self-signed dev certificate when none is given |
+| `--tls [--cert F --key F]` | serve over TLS (h2 and http/1.1) with the UniComm policy (hybrid: X25519MLKEM768 first); the local dev certificate when none is given |
 | `--rate-limit N` | requests per minute per token (default 600; 0 = off) |
 | `--max-request-bytes N` | largest request body (default 1 MiB; 413 above) |
-| `--audit-log FILE` | JSON lines: tool, caller id, status, latency, bytes (stderr by default); `--log-args` adds redacted arguments |
+| `--audit-log FILE` | JSON lines: tool, caller id, status, latency, bytes, plus an `upstream` line per call with the negotiated key exchange (stderr by default); `--log-args` adds redacted arguments |
+
+`--require-token` and `--policy-file` protect `--listen`; with `--stdio` they are refused (the parent process owns stdio). Secret references in `--mcp-config` and `unicomm-grpc.json` (`"Bearer $TOKEN"`, `env:NAME`, `sec:NAME`) are resolved by the gateway.
 
 ## Tool safety
 
-Read-only by default: methods named `Get*`, `List*`, `Search*`, `Describe*`, `Check*` (camel-case word boundary, so `Getaway` is a write) and HTTP GET/HEAD are exposed. Anything else is hidden until `--allow-write` or `--allow GLOB` (repeatable); `--deny GLOB` always wins. `unicomm mcp list` shows each tool's state and why. Tools carry MCP annotations (`readOnlyHint`, `destructiveHint` for Delete*/Remove*/HTTP DELETE, `idempotentHint`). `--timeout 30s` bounds each call; `--max-result-bytes` truncates results; `--max-messages` bounds a server-streaming collection (the result says `truncated: true`).
+Read-only by default: methods named `Get*`, `List*`, `Search*`, `Describe*` (camel-case word boundary, so `Getaway` is a write; `Check*` is not on the list) and HTTP GET/HEAD are exposed. Anything else is hidden until `--allow-write` or `--allow GLOB` (repeatable); `--deny GLOB` always wins. `unicomm mcp list` shows each tool's state and why. Tools carry MCP annotations (`readOnlyHint`, `destructiveHint` for Delete*/Remove*/HTTP DELETE, `idempotentHint`). `--timeout 30s` bounds each call; `--max-result-bytes` truncates results; `--max-messages` bounds a server-streaming collection (the result says `truncated: true`).
 
 ## Policy and key exchange
 

@@ -123,6 +123,7 @@ async fn upstream() -> Up {
                         seen.lock().unwrap().push(Rec { method: p.method.to_string(), uri: p.uri.to_string(), headers: headers.clone(), body: body.clone() });
                         let path = p.uri.path().to_string();
                         let out = if path == "/openapi.json" { spec(addr).to_string() }
+                        else if path == "/openapi-other.json" { let mut s = spec(addr); s["servers"][0]["url"] = json!(format!("http://localhost:{}", addr.port())); s.to_string() }
                         else if path == "/token" {
                             let n = fetches.fetch_add(1, Ordering::SeqCst) + 1;
                             let basic = headers.iter().any(|(k, v)| k == "authorization" && v.starts_with("Basic "));
@@ -270,6 +271,9 @@ async fn stdio_bridge_serves_the_same_handler() {
     assert!(names(l["result"]["tools"].as_array().unwrap()).contains(&"unicomm_demo_Echo_Say".to_string()), "{l}");
     let c = ask(&mut req_w, &mut lines, 3, "tools/call", json!({"name": "unicomm_demo_Echo_Say", "arguments": {"text": "via stdio"}})).await;
     assert!(text_of(&c).contains("via stdio"), "{c}");
+    // the 2026-07-28 wire through the bridge: no headers on stdio, only _meta; the bridge synthesises them
+    let c = ask(&mut req_w, &mut lines, 4, "tools/call", json!({"name": "unicomm_demo_Echo_Say", "arguments": {"text": "stdio26"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}})).await;
+    assert!(text_of(&c).contains("stdio26"), "{c}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -280,7 +284,7 @@ async fn read_only_by_default_and_allow_deny() {
     let mut s = Sess::open(g.addr(), None).await;
     let n = names(&s.tools().await);
     assert!(!n.contains(&"unicomm_demo_Echo_Say".to_string()), "{n:?}");
-    assert!(n.contains(&"grpc_health_v1_Health_Check".to_string()), "Check is read-only: {n:?}");
+    assert!(!n.contains(&"grpc_health_v1_Health_Check".to_string()), "only Get/List/Search/Describe are read-only by name: {n:?}");
     let r = s.call("unicomm_demo_Echo_Say", json!({"text": "x"})).await;
     assert!(r["error"].is_object() || r["result"]["isError"] == true, "write tool must not run: {r}");
     g.run.stop().await;
@@ -367,6 +371,9 @@ async fn credential_is_bound_to_its_host() {
     std::fs::write(&path, s.to_string()).unwrap();
     let e = build_err(&[&format!("api=openapi:{}", path.display()), "--auth", "api=bearer:TEST_MCP_BOUND"]).await;
     assert!(e.contains("--base-url"), "{e}");
+    // same, with the document served by URL: servers[0] is another host than the one the credential is bound to
+    let e = build_err(&[&format!("api=openapi:http://{}/openapi-other.json", up.addr), "--auth", "api=bearer:TEST_MCP_BOUND"]).await;
+    assert!(e.contains("credential is bound to") && e.contains("--base-url"), "{e}");
     let e = build_err(&[&format!("api=http:GET:http://{}/x", up.addr), "--auth", "nope=bearer:TEST_MCP_BOUND"]).await;
     assert!(e.contains("no source is named"), "{e}");
     // and Credential::inject refuses a different host outright
@@ -415,6 +422,7 @@ async fn literal_secrets_are_refused() {
     assert!(e.contains("TEST_MCP_NOT_SET_ANYWHERE") && e.contains("not set"), "{e}");
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn sec_references_resolve_through_the_sec_cli() {
     let up = upstream().await;
@@ -716,4 +724,101 @@ async fn tls_listener_also_serves_http2() {
     let resp = s.send_request(req).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200, "an h2 request has no Host header; :authority must be used");
     g.run.stop().await;
+}
+
+async fn tls_upstream_mtls(cert: &std::path::Path, key: &std::path::Path, client_ca: &std::path::Path) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let acc = tokio_rustls::TlsAcceptor::from(Arc::new(unicomm_core::server::server_config_mtls(unicomm_core::Kx::Prefer, &[b"http/1.1"], Some((&cert.to_string_lossy(), &key.to_string_lossy())), Some(&client_ca.to_string_lossy())).unwrap()));
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            let acc = acc.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acc.accept(s).await else { return };
+                let svc = service_fn(|_req: Request<hyper::body::Incoming>| async { Ok::<_, Infallible>(Response::new(Full::new(Bytes::from("{\"mtls\":\"ok\"}")))) });
+                let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tls), svc).await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mtls_is_per_source() {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+    let dir = std::env::temp_dir().join(format!("unicomm-mcp-mtls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let srv = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let ca_kp = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(vec![]).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.distinguished_name.push(DnType::CommonName, "test client ca");
+    let ca = ca_params.self_signed(&ca_kp).unwrap();
+    let cl_kp = KeyPair::generate().unwrap();
+    let issuer = rcgen::Issuer::new(ca_params, ca_kp);
+    let cl = CertificateParams::new(vec!["client.local".to_string()]).unwrap().signed_by(&cl_kp, &issuer).unwrap();
+    let p = |n: &str| dir.join(n);
+    std::fs::write(p("srv.pem"), srv.cert.pem()).unwrap(); std::fs::write(p("srv.key"), srv.signing_key.serialize_pem()).unwrap();
+    std::fs::write(p("ca.pem"), ca.pem()).unwrap(); std::fs::write(p("client.pem"), cl.pem()).unwrap(); std::fs::write(p("client.key"), cl_kp.serialize_pem()).unwrap();
+    let addr = tls_upstream_mtls(&p("srv.pem"), &p("srv.key"), &p("ca.pem")).await;
+    let s = |n: &str| p(n).to_string_lossy().to_string();
+    let (with, without) = (format!("m=http:GET:https://localhost:{}/x", addr.port()), format!("n=http:GET:https://localhost:{}/y", addr.port()));
+    let gw = build(&[&with, &without, "--cacert", &s("srv.pem"), "--auth", &format!("m=mtls:{}:{}", s("client.pem"), s("client.key"))]).await;
+    let r = call(&gw, "m", json!({})).await;
+    assert!(!r.is_error && r.output.contains("mtls"), "{}", r.output);
+    // the client certificate belongs to source m only: source n, in the same gateway, presents none and is refused
+    let r = call(&gw, "n", json!({})).await;
+    assert!(r.is_error, "a client certificate must not leak to another source: {}", r.output);
+    // a missing file is a start-up error
+    let e = build_err(&[&with, "--cacert", &s("srv.pem"), "--auth", &format!("m=mtls:{}:{}", s("nope.pem"), s("client.key"))]).await;
+    assert!(e.contains("not found"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_file_references_are_resolved_not_just_checked() {
+    let (_srv, target) = echo_server().await;
+    // an mcp.json header "Bearer $VAR": toolnexus only expands its own syntax, so the gateway resolves it. Gateway A demands the token.
+    setenv("TEST_MCP_AGG_TOK", "agg-token-777777");
+    let a = start(&["--plaintext", "--allow-write", "--require-token", "TEST_MCP_AGG_TOK", &target]).await;
+    let p = std::env::temp_dir().join("unicomm-mcp-agg-auth.json");
+    std::fs::write(&p, json!({"mcpServers": {"inner": {"url": a.url(), "headers": {"Authorization": "Bearer $TEST_MCP_AGG_TOK"}}}}).to_string()).unwrap();
+    let b = build(&["--mcp-config", &p.to_string_lossy(), "--allow-write"]).await;
+    assert!(b.entries.iter().any(|e| e.tool.name.ends_with("unicomm_demo_Echo_Say")), "the reference must have been resolved to the token: {:?}", b.entries.iter().map(|e| e.tool.name.clone()).collect::<Vec<_>>());
+    std::fs::write(&p, json!({"mcpServers": {"inner": {"url": a.url(), "headers": {"Authorization": "Bearer $TEST_MCP_UNSET_VAR_XYZ"}}}}).to_string()).unwrap();
+    let e = build_err(&["--mcp-config", &p.to_string_lossy()]).await;
+    assert!(e.contains("TEST_MCP_UNSET_VAR_XYZ"), "{e}");
+    a.run.stop().await;
+    // unicomm-grpc.json: a header value "$VAR" is resolved before it is sent
+    let up = upstream().await;
+    setenv("TEST_MCP_CFG_KEY", "cfg-key-424242");
+    let dir = std::env::temp_dir().join(format!("unicomm-mcp-cfgref-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("echo.desc"), grpc_server::ECHO_DESC).unwrap();
+    std::fs::write(dir.join("unicomm-grpc.json"), json!({"desc": "echo.desc", "backend": {"http": format!("http://{}", up.addr)},
+        "methods": {"unicomm.demo.Echo/Say": {"http": {"method": "POST", "url": "/say", "headers": {"x-api-key": "$TEST_MCP_CFG_KEY"}}}}}).to_string()).unwrap();
+    let gw = build(&["--allow-write", &dir.to_string_lossy()]).await;
+    let r = call(&gw, "unicomm_demo_Echo_Say", json!({"text": "k"})).await;
+    assert_eq!(last_header(&up, "x-api-key").as_deref(), Some("cfg-key-424242"));
+    assert!(!r.output.contains("cfg-key-424242"), "{}", r.output);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_key_exchange_is_in_the_audit_log() {
+    let (_srv, target) = echo_server().await;
+    let audit = std::env::temp_dir().join("unicomm-mcp-kx-audit.log");
+    let _ = std::fs::remove_file(&audit);
+    let g = start(&["--plaintext", "--allow-write", "--policy", "hybrid", "--audit-log", &audit.to_string_lossy(), &target]).await;
+    let mut s = Sess::open(g.addr(), None).await;
+    let _ = s.call("unicomm_demo_Echo_Say", json!({"text": "k"})).await;
+    let log = std::fs::read_to_string(&audit).unwrap();
+    assert!(log.contains("\"event\":\"upstream\"") && log.contains("\"tool\":\"unicomm_demo_Echo_Say\"") && log.contains("\"postQuantum\":false") && log.contains("\"policy\":\"hybrid\""), "{log}");
+    g.run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stdio_refuses_endpoint_token_flags() {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_unicomm")).args(["mcp", "serve", "--stdio", "--require-token", "SOME_TOKEN", "http:GET:http://127.0.0.1:1/x"]).output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--listen"), "{}", String::from_utf8_lossy(&o.stderr));
 }

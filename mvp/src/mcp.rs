@@ -108,7 +108,7 @@ impl ServeArgs {
 }
 
 fn parse_policy(s: &str) -> Result<crate::Policy> { crate::Policy::parse(s).ok_or_else(|| anyhow!("unknown --policy {s:?} (hybrid, pq-required, cnsa2, classical)")) }
-pub fn parse_duration(s: &str) -> Result<Duration> { crate::grpc::cli::parse_duration(s) }
+pub fn parse_duration(s: &str) -> Result<Duration> { http::parse_duration(s) }
 
 /// Library entry for tests and embedding: parse `serve` arguments (without the leading "serve").
 pub fn parse_serve(args: &[&str]) -> Result<ServeArgs> {
@@ -184,10 +184,10 @@ fn read_schema_file(p: &str) -> Result<Value> { serde_json::from_str(&std::fs::r
 pub async fn build(o: &Opts) -> Result<Gateway> {
     let policy = parse_policy(&o.policy)?;
     let timeout = parse_duration(&o.timeout)?;
-    let safety = SafetyCfg { allow_write: o.allow_write, allow: o.allow.clone(), deny: o.deny.clone(), timeout, max_result: o.max_result_bytes };
+    let safety = SafetyCfg { allow_write: o.allow_write, allow: o.allow.clone(), deny: o.deny.clone(), timeout, max_result: o.max_result_bytes, kx: Default::default() };
     let specs = load_auth_specs(o)?;
-    let mut http = http::HttpClient { policy, cacert: o.cacert.clone(), mtls: None, timeout };
-    let mut common = Common { policy, cacert: o.cacert.clone(), plaintext: o.plaintext, call_timeout: timeout, max_messages: o.max_messages, max_result: o.max_result_bytes, http: http.clone() };
+    let http = http::HttpClient { policy, cacert: o.cacert.clone(), mtls: None, timeout };
+    let common = Common { policy, cacert: o.cacert.clone(), plaintext: o.plaintext, call_timeout: timeout, max_messages: o.max_messages, max_result: o.max_result_bytes, http: http.clone() };
 
     let mut srcs: Vec<(Option<String>, Src)> = vec![];
     for s in &o.sources { srcs.push(classify(s)?); }
@@ -209,14 +209,17 @@ pub async fn build(o: &Opts) -> Result<Gateway> {
         if !labels.insert(label.clone()) { bail!("two sources are both called {label:?}; name one with NAME=SOURCE"); }
         let spec = pick_auth(&specs, &label);
         // the host a credential is bound to
+        // a client certificate belongs to its own source only
+        let mut sc = common.clone();
+        if let Some(auth::AuthSpec::Mtls { cert, key }) = spec { sc.http.mtls = Some((cert.clone(), key.clone())); }
         let host_of = |t: &str| -> Result<String> { Ok(grpc_host(t)) };
         let mut mk_cred = |host: &str| -> Result<Option<Arc<auth::Credential>>> {
             match spec {
                 None => Ok(None),
                 Some(sp) => {
-                    if let auth::AuthSpec::Mtls { cert, key } = sp { http.mtls = Some((cert.clone(), key.clone())); common.http.mtls = http.mtls.clone(); }
+                   
                     used_specs.insert(label.clone());
-                    Ok(Some(Arc::new(auth::Credential::resolve(sp, host, &common.http)?)))
+                    Ok(Some(Arc::new(auth::Credential::resolve(sp, host, &sc.http)?)))
                 }
             }
         };
@@ -224,9 +227,9 @@ pub async fn build(o: &Opts) -> Result<Gateway> {
             Src::Grpc(t) | Src::Desc(_, t) => {
                 if matches!(spec, Some(auth::AuthSpec::Mtls { .. })) { bail!("source {label}: mtls is not supported for gRPC upstreams yet (use bearer/header/grpc-metadata/oauth2-cc)"); }
                 let cred = mk_cred(&host_of(t)?)?;
-                let pool = match src { Src::Desc(d, _) => gschema_pool(d)?, _ => grpc_src::pool_from_reflection(t, &common, cred.as_ref()).await?  };
+                let pool = match src { Src::Desc(d, _) => gschema_pool(d)?, _ => grpc_src::pool_from_reflection(t, &sc, cred.as_ref()).await?  };
                 skipped.extend(grpc_src::skipped(&pool));
-                raws.extend(grpc_src::tools(&label, &pool, Backend::Grpc(t.clone()), &common, cred)?);
+                raws.extend(grpc_src::tools(&label, &pool, Backend::Grpc(t.clone()), &sc, cred)?);
                 pools.push((label, pool));
             }
             Src::Config(p) => {
@@ -234,7 +237,7 @@ pub async fn build(o: &Opts) -> Result<Gateway> {
                 let host = match &cfg.backend { Backend::Grpc(t) => grpc_host(t), Backend::Http { base, .. } => http::split_url(base)?.1 };
                 let cred = mk_cred(&host)?;
                 skipped.extend(grpc_src::skipped(&cfg.pool));
-                raws.extend(grpc_src::tools(&label, &cfg.pool, cfg.backend, &common, cred)?);
+                raws.extend(grpc_src::tools(&label, &cfg.pool, cfg.backend, &sc, cred)?);
                 pools.push((label, cfg.pool));
             }
             Src::OpenApi(r) => {
@@ -242,15 +245,15 @@ pub async fn build(o: &Opts) -> Result<Gateway> {
                 let spec_host = if r.starts_with("http://") || r.starts_with("https://") { Some(http::split_url(r)?.1) } else { None };
                 let bind = match flag_host.clone().or(spec_host.clone()) { Some(b) => b, None => { if spec.is_some() { bail!("source {label}: a credential for a file-based OpenAPI document needs --base-url (the host it is bound to)"); } String::new() } };
                 let cred = if spec.is_some() { mk_cred(&bind)? } else { None };
-                let l = http_src::load(r, &common, o.base_url.as_deref(), cred.as_ref()).await?;
+                let l = http_src::load(r, &sc, o.base_url.as_deref(), cred.as_ref()).await?;
                 if cred.is_some() { let bh = http::split_url(&l.base_url)?.1; if !bh.eq_ignore_ascii_case(&bind) { bail!("source {label}: the document's server is {bh} but the credential is bound to {bind}; pass --base-url https://{bind}/... to confirm"); } }
-                raws.extend(http_src::tools(&label, &l, &common, cred)?);
+                raws.extend(http_src::tools(&label, &l, &sc, cred)?);
             }
             Src::Http(m, u) => {
                 let host = http::split_url(u)?.1;
                 let cred = mk_cred(&host)?;
                 let schema = o.schema.as_deref().map(read_schema_file).transpose()?;
-                raws.push(http_src::endpoint_tool(&label, m, u, schema, &common, cred)?);
+                raws.push(http_src::endpoint_tool(&label, m, u, schema, &sc, cred)?);
             }
         }
     }
@@ -263,7 +266,10 @@ pub async fn build(o: &Opts) -> Result<Gateway> {
     if let Some(p) = &o.mcp_config {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(p).with_context(|| format!("read {p}"))?).with_context(|| format!("parse {p}"))?;
         auth::check_no_literal_secrets(&v, p)?;
-        mcp_input = Some(McpConfigInput::Path(p.into()));
+        // toolnexus expands only its own ${VAR} syntax: resolve $VAR / env:NAME / sec:NAME ourselves (and register them for redaction)
+        let mut v = v;
+        auth::resolve_config_refs(&mut v)?;
+        mcp_input = Some(McpConfigInput::Json(v));
     }
     let toolkit = toolnexus::create_toolkit(ToolkitOptions { mcp_config: mcp_input, builtins: Some(BuiltinsConfig::off()), ..Default::default() }).await.map_err(|e| anyhow!("toolnexus: {e}"))?;
     for t in toolkit.tools() { let src = format!("mcp:{}", t.name.split(['_', '.']).next().unwrap_or("")); entries.push(safety.wrap_tool(t, &src)); }
@@ -278,7 +284,7 @@ pub async fn build(o: &Opts) -> Result<Gateway> {
     Ok(Gateway { entries, toolkit, common, skipped, safety })
 }
 
-fn grpc_host(t: &str) -> String { grpc::client::split_host_port(t).map(|x| x.0).unwrap_or_else(|_| t.to_string()) }
+fn grpc_host(t: &str) -> String { http::split_host_port(t).map(|x| x.0).unwrap_or_else(|_| t.to_string()) }
 use crate::grpc;
 fn gschema_pool(d: &str) -> Result<prost_reflect::DescriptorPool> { grpc::schema::pool_from_desc(d) }
 
@@ -365,6 +371,7 @@ async fn call_cmd(mut o: Opts) -> Result<()> {
 
 async fn serve_cmd(s: ServeArgs) -> Result<()> {
     let so = s.serve_opts()?;
+    if so.listen.is_none() && (so.require_token.is_some() || so.policy_file.is_some()) { bail!("--require-token and --policy-file protect the --listen endpoint; stdio is owned by the parent process (use --listen)"); }
     let gw = build(&s.opts).await?;
     let ac = Arc::new(serve::AccessControl::load(&so)?);
     let audit = serve::Audit::new(so.audit_log.as_deref(), so.log_args)?;

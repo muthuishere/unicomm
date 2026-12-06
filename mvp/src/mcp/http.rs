@@ -26,6 +26,24 @@ impl Resp {
     pub fn text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
 }
 
+/// "host:port" or "[v6]:port" to (host, port).
+pub fn split_host_port(addr: &str) -> Result<(String, u16)> {
+    let a = addr.trim();
+    let (h, p) = if let Some(r) = a.strip_prefix('[') { let (h, rest) = r.split_once(']').ok_or_else(|| anyhow!("bad address {a:?}"))?; (h.to_string(), rest.strip_prefix(':').ok_or_else(|| anyhow!("address {a:?} needs a port"))?) }
+        else { let (h, p) = a.rsplit_once(':').ok_or_else(|| anyhow!("address {a:?} needs host:port"))?; (h.to_string(), p) };
+    if h.is_empty() { bail!("address {a:?} has no host"); }
+    Ok((h, p.parse().map_err(|_| anyhow!("bad port in {a:?}"))?))
+}
+
+/// 500ms, 30s, 2m, 1h or plain seconds.
+pub fn parse_duration(s: &str) -> Result<Duration> {
+    let s = s.trim();
+    let (num, mult) = if let Some(n) = s.strip_suffix("ms") { (n, 0.001) } else if let Some(n) = s.strip_suffix('s') { (n, 1.0) } else if let Some(n) = s.strip_suffix('m') { (n, 60.0) } else if let Some(n) = s.strip_suffix('h') { (n, 3600.0) } else { (s, 1.0) };
+    let v: f64 = num.trim().parse().map_err(|_| anyhow!("bad duration {s:?} (examples: 500ms, 30s, 2m)"))?;
+    if !(v > 0.0) { bail!("duration must be positive"); }
+    Ok(Duration::from_secs_f64(v * mult))
+}
+
 /// (scheme, host, port, path+query)
 pub fn split_url(url: &str) -> Result<(String, String, u16, String)> {
     let u: http::Uri = url.parse().map_err(|_| anyhow!("not a valid URL"))?;

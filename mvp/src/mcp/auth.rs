@@ -165,6 +165,33 @@ fn walk(v: &Value, ctx: &str, path: &str) -> Result<()> {
     }
 }
 
+/// A config value that may be a reference ("$X", "${X}", "env:X", "sec:X", optionally after "Bearer "/"Basic "/"Token "):
+/// the resolved value (registered for redaction); anything else is returned unchanged.
+pub fn expand_ref_value(s: &str) -> Result<String> {
+    let t = s.trim();
+    for p in ["Bearer ", "Basic ", "Token ", "bearer ", "basic ", "token "] {
+        if let Some(r) = t.strip_prefix(p) { if ref_like(r) { return Ok(format!("{p}{}", resolve_ref(&parse_ref(r.trim())?)?)); } }
+    }
+    if ref_like(t) { return resolve_ref(&parse_ref(t)?); }
+    Ok(s.to_string())
+}
+
+/// Resolves the references under secret-looking keys of a (already checked) config document, in place.
+pub fn resolve_config_refs(v: &mut Value) -> Result<()> {
+    match v {
+        Value::Object(m) => {
+            for (k, val) in m.iter_mut() {
+                let kl = k.to_ascii_lowercase();
+                let secretish = SECRETISH.iter().any(|s| kl.contains(s)) && !NOT_SECRET_SUFFIX.iter().any(|s| kl.ends_with(s));
+                match val { Value::String(s) if secretish => { *s = expand_ref_value(s)?; } other => resolve_config_refs(other)? }
+            }
+            Ok(())
+        }
+        Value::Array(a) => { for x in a { resolve_config_refs(x)?; } Ok(()) }
+        _ => Ok(()),
+    }
+}
+
 // ---- resolved credentials ----------------------------------------------------------------------------------------
 
 #[derive(Default, Debug)]

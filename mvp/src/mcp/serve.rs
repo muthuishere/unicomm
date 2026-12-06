@@ -105,6 +105,7 @@ pub fn make_handler(tk: &toolnexus::Toolkit, entries: &[Entry], ac: Arc<AccessCo
     let (ac2, ac3) = (ac.clone(), ac.clone());
     let (a_call, a_before) = (audit.clone(), audit.clone());
     let log_args = so.log_args;
+    if let Some(e) = entries.first() { let a = audit.clone(); e.kx.set(Some(Arc::new(move |tool, kx| a.log(json!({"event": "upstream", "tool": tool, "protocol": kx["protocol"], "keyExchange": kx["keyExchange"], "postQuantum": kx["postQuantum"], "policy": kx["policy"]}))))); }
     tk.mcp_handler(McpHandlerConfig {
         name: "unicomm-mcp".into(), title: "UniComm MCP gateway".into(), version: env!("CARGO_PKG_VERSION").into(),
         instructions: "Tools exposed by the UniComm MCP gateway. Credentials are held by the gateway and are never part of tool arguments.".into(),
