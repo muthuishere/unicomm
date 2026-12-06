@@ -289,13 +289,43 @@ func TestPQRequiredBothLegs(t *testing.T) {
 			t.Errorf("metrics lack %s", w)
 		}
 	}
-	// a classical client leg is refused too
+	// client leg: a hybrid unitunnel offers X25519MLKEM768, so a pq-required relay accepts it (after the registry's 1 s reload)...
 	tok := r.addToken("other")
-	tp := r.startTunnel("other", tok, "9", "hybrid") // hybrid client offers classical groups; the pq-required relay must refuse the handshake
-	time.Sleep(2 * time.Second)
-	if strings.Contains(tp.out.String(), "tunnel      online") {
-		t.Errorf("a client that offers classical groups connected to a pq-required relay")
+	time.Sleep(1300 * time.Millisecond)
+	tp := r.startTunnel("other", tok, "9", "pq-required")
+	tp.waitFor(t, "tunnel      online", 10*time.Second)
+	if !strings.Contains(tp.out.String(), "X25519MLKEM768 (post-quantum)") {
+		t.Errorf("pq-required client leg did not report a PQ key exchange:\n%s", tp.out.String())
 	}
+	// ...and a client that offers only classical groups (the vendored client with the Classical policy; unitunnel itself refuses that policy) is refused
+	pw, _ := os.ReadFile(tok)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	var states []string
+	var smu sync.Mutex
+	tc := &tls.Config{RootCAs: r.pki.Pool}
+	goclient.Run(ctx, goclient.Config{URL: "wss://" + r.clientAddr + "/v1/relay", Name: "other", AppKey: func() string { return strings.TrimSpace(string(pw)) }, Policy: goclient.Classical, TLS: tc,
+		Handler: http.NotFoundHandler(), MaxBackoff: time.Second,
+		OnState: func(s string, err error) {
+			smu.Lock()
+			defer smu.Unlock()
+			if err != nil {
+				s += ": " + err.Error()
+			}
+			states = append(states, s)
+		}})
+	smu.Lock()
+	defer smu.Unlock()
+	joined := strings.Join(states, " | ")
+	for _, s := range states {
+		if s == "online" {
+			t.Errorf("a classical-only client connected to a pq-required client leg: %s", joined)
+		}
+	}
+	if !strings.Contains(joined, "handshake failure") {
+		t.Errorf("expected a TLS handshake failure for the classical client, got: %s", joined)
+	}
+	t.Logf("classical-only client vs pq-required client leg: %s", joined)
 }
 
 func TestUnitunnelFlags(t *testing.T) {

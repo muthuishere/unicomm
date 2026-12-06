@@ -137,6 +137,10 @@ fn scrub(h: &mut HeaderMap, list: &[&str], keep_upgrade: bool) {
     if let Some(u) = up { h.insert(header::UPGRADE, u); h.insert(header::CONNECTION, HeaderValue::from_static("Upgrade")); }
 }
 
+/// Keeps unicomm_relay_tunnel_upgrades_open honest: decremented when the pipe task ends, however it ends.
+struct OpenUpgrade(Arc<State>);
+impl Drop for OpenUpgrade { fn drop(&mut self) { self.0.metrics.tunnel_upgrades_open.fetch_sub(1, Relaxed); } }
+
 /// A yamux stream that fails (instead of hanging) once its session is gone: after a graceful close the yamux crate never
 /// wakes the readers of streams that were still open, so an in-flight request on a revoked or replaced session would wait
 /// for its deadline, and a live SSE or WebSocket pipe for the whole stream limit.
@@ -317,17 +321,17 @@ pub async fn handle(mut req: Request<Incoming>, peer: IpAddr, st: Arc<State>, tc
         headers.remove(header::CONTENT_LENGTH);
         headers.remove(header::TRANSFER_ENCODING);
         let max = tc.upgrade_max;
-        let (st2, held2) = (st.clone(), held.clone());
+        let held2 = held.clone();
+        m.tunnel_upgrades_total.fetch_add(1, Relaxed);
+        m.tunnel_upgrades_open.fetch_add(1, Relaxed);
+        let open = OpenUpgrade(st.clone());
         tokio::spawn(async move {
-            let _held = held2;
+            let (_held, _open) = (held2, open); // both released however this task ends, early return included
             let (Ok(v), Ok(a)) = tokio::join!(on_visitor, on_app) else { return };
             let (mut v, mut a) = (TokioIo::new(v), TokioIo::new(a));
             let _ = tokio::time::timeout(max, tokio::io::copy_bidirectional(&mut v, &mut a)).await;
-            st2.metrics.tunnel_upgrades_open.fetch_sub(1, Relaxed);
         });
         m.req_forwarded.fetch_add(1, Relaxed);
-        m.tunnel_upgrades_total.fetch_add(1, Relaxed);
-        m.tunnel_upgrades_open.fetch_add(1, Relaxed);
         let mut r = Response::new(RespBody::Full { body: Full::new(Bytes::new()) });
         *r.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
         *r.headers_mut() = headers;

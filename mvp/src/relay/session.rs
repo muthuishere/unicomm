@@ -117,7 +117,7 @@ impl Session {
     /// Close now (replace-on-reconnect, key revoked, shutdown after the drain).
     /// The session takes no new requests from this moment: the driver stops reading Open commands once it is closing, so a
     /// request queued behind Close would wait for its 10 s open timeout.
-    pub fn close(&self) { self.stop_new(); let _ = self.cmd.send(Cmd::Close); }
+    pub fn close(&self) { self.stop_new(); self.kill_streams(); let _ = self.cmd.send(Cmd::Close); }
     /// Fail the guarded (tunnel) streams still in flight now: revoke, replace, shutdown after the drain.
     pub fn kill_streams(&self) { self.gone.cancel(); }
 
