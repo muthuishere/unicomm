@@ -546,13 +546,14 @@ async fn index(h: axum::http::HeaderMap, uri: axum::http::Uri, Extension(c): Ext
     if wants_html(&h) {
         let page = if public() && is_pq_host(&h, &uri) { PQ_HTML } else { SITE_HTML };
         return ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".to_string()),
+                 (header::STRICT_TRANSPORT_SECURITY, if c.port != 0 && public() { "max-age=86400".to_string() } else { "max-age=0".to_string() }),
                  (header::ALT_SVC, if c.port == 0 { "clear".to_string() } else { format!("h3=\":{}\"; ma=86400", c.port) })], page).into_response();
     }
     let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"{}\",\"alpn\":\"{}\",\"key_exchange\":\"{}\",\"cipher\":\"{}\",\"policy\":\"{}\",\"profile\":\"{}\",\"post_quantum\":{}}}\n",
         c.proto, c.alpn, c.group, c.cipher, c.profile, c.profile, c.pq);
     ([(header::CONTENT_TYPE, "application/json".to_string()),
       (header::ALT_SVC, if c.port == 0 { String::new() } else { format!("h3=\":{}\"; ma=86400", c.port) }),
-      (header::STRICT_TRANSPORT_SECURITY, if c.port == 0 || public() { "max-age=0".to_string() } else { "max-age=300".to_string() }),
+      (header::STRICT_TRANSPORT_SECURITY, if c.port == 0 { "max-age=0".to_string() } else if public() { "max-age=86400".to_string() } else { "max-age=300".to_string() }), // public site: 1 day, no includeSubDomains/preload (raise once the plain-HTTP demo is retired)
       (header::CACHE_CONTROL, "no-store".to_string()),
       (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string())], body).into_response()
 }
