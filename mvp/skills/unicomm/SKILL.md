@@ -18,6 +18,7 @@ Run `unicomm agent` to print this file. Run `unicomm <cmd> --help` for flags.
 | check post-quantum TLS | `pqcurl https://host/` (default: requires X25519MLKEM768, exit 3 if not PQ) or `pqcurl --http3 …` |
 | see what is installed | `unicomm doctor` |
 | crypto inventory / audit / "what weak crypto do we have" | `unicomm cbom` (table) or `unicomm cbom --json` (CycloneDX 1.6); add `--scan host:port` for live endpoints. Exit 4 = HIGH finding (for example a P-256 or classical-only endpoint) |
+| is this site / API / repo / agent skill / MCP server post-quantum ready | `unicomm check <https URL \| host[:port] \| wss URL \| folder>` (`--json`, `--policy hybrid\|pq-required`, `--ws /path`, `--max N`). Separate handshakes: hybrid, PQ-only, classical-only, MLKEM1024; TLS, cert, HTTP/3, HSTS, WSS. Folder mode lists URLs, flags http:// and ws://, heuristic classical-crypto patterns, runs cbom, probes up to `--max` https endpoints. Exit 4 on any FAIL. JSON status "skip" covers info and skipped checks |
 | sign or verify a release artefact | `unicomm sign keygen` (once) → `unicomm sign sign <file>` → `unicomm sign verify <file>` (ML-DSA-87, writes `<file>.sig`) |
 | call a PQ endpoint from code | use a binding (`bindings/{go,python,ts,csharp,java}`): `Client().request(url)`; same shape and error codes in each language |
 
@@ -42,6 +43,7 @@ unicomm bundle export DEST [--encrypt] [--include-ca-key]   DEST = folder or s3:
 unicomm bundle import SRC [--out DIR] [--name CERT]
 unicomm doctor
 unicomm cbom [--json] [--scan HOST:PORT…] [--dir DIR…]   inventory vs CNSA 2.0; exit 4 on HIGH
+unicomm check TARGET [--json] [--policy hybrid|pq-required] [--ws PATH] [--max N] [--timeout S] [--allow-private]   PQ readiness of a URL/host or a folder; exit 4 on FAIL
 unicomm sign keygen|pubkey|sign FILE|verify FILE          ML-DSA-87 detached signatures (FILE.sig)
 unicomm agent                       print these instructions
 pq-mvp --profile cnsa2              adds the CNSA 2.0 listener on :8445 (MLKEM1024, AES-256-GCM-SHA384, ML-DSA-87 leaf); metrics at https://localhost:8443/metrics

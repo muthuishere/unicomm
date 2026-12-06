@@ -158,6 +158,8 @@ pub mod server;
 pub mod relay;
 pub mod ffi;
 pub mod cbom;
+pub mod check;
+pub mod webtools;
 pub mod signing;
 
 pub mod probe {

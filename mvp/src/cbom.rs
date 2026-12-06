@@ -173,7 +173,7 @@ pub fn inventory_dir(dir: &Path, out: &mut Vec<Asset>) {
 // ---------- live endpoint scan ----------
 
 #[derive(Debug)]
-struct Record(Arc<rustls::crypto::CryptoProvider>);
+pub struct Record(pub Arc<rustls::crypto::CryptoProvider>);
 impl rustls::client::danger::ServerCertVerifier for Record {
     // Inventory only: we record what the server presents and send no application data.
     fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime)
@@ -195,7 +195,10 @@ fn split_target(t: &str) -> Result<(String, u16)> {
 
 /// One TLS handshake offering everything (PQ first, then classical, TLS 1.3 and 1.2) so the server's real choice shows.
 /// This is a detector, not a data connection.
-pub async fn scan(target: &str) -> Asset {
+pub async fn scan(target: &str) -> Asset { scan_at(target, None).await }
+
+/// Same, but dials the given (already validated) address instead of resolving the host again.
+pub async fn scan_at(target: &str, pin: Option<std::net::SocketAddr>) -> Asset {
     let loc = target.to_string();
     let r: Result<(TlsInfo, Option<Vec<u8>>)> = async {
         let (host, port) = split_target(target)?;
@@ -210,7 +213,7 @@ pub async fn scan(target: &str) -> Asset {
         cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let sni = ServerName::try_from(host.clone())?;
         let to = std::time::Duration::from_secs(6);
-        let tcp = tokio::time::timeout(to, tokio::net::TcpStream::connect((host.as_str(), port))).await.map_err(|_| anyhow!("connect timed out"))??;
+        let tcp = tokio::time::timeout(to, async { match pin { Some(a) => tokio::net::TcpStream::connect(a).await, None => tokio::net::TcpStream::connect((host.as_str(), port)).await } }).await.map_err(|_| anyhow!("connect timed out"))??;
         let s = tokio::time::timeout(to, tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(sni, tcp)).await.map_err(|_| anyhow!("handshake timed out"))??;
         let c = s.get_ref().1;
         let info = TlsInfo {
