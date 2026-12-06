@@ -1,0 +1,68 @@
+---
+title: "UniComm"
+description: "A post-quantum TLS library for HTTPS, WSS and HTTP/3 with a per-endpoint policy. Prototype, not audited."
+template: splash
+head:
+  - tag: title
+    content: UniComm
+hero:
+  tagline: "Post-quantum by default, your call per endpoint. HTTPS, WSS and HTTP/3 from one Rust core, in Rust, Go, TypeScript, Python, C# and Java. Prototype: not audited, not certified."
+  actions:
+    - text: Live demo
+      link: https://muthuishere.website
+      icon: external
+      variant: primary
+    - text: Quick start
+      link: /unicomm/quickstart/
+      icon: right-arrow
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/muthuishere/unicomm
+      icon: github
+      variant: minimal
+---
+
+import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+
+<Aside type="caution" title="Status: prototype">
+UniComm is not audited, not certified and not production-ready. Nothing here is FIPS-validated as a product, and the CNSA 2.0 profile is an
+alignment target, not a certification. The sections below say what was run and what was not.
+</Aside>
+
+## What it is
+
+UniComm is a general-purpose communication library and CLI for HTTPS, WSS and HTTP/3. Its TLS policy is configurable per client, per server
+listener and per request. The default, `hybrid`, offers the X25519MLKEM768 post-quantum key exchange first and falls back to classical groups for
+old peers. Every result reports `post_quantum` and `key_exchange`, so a classical session is never silent.
+
+Strict post-quantum is one setting away: `pq-required` refuses classical peers with `PQ_REQUIRED`, and `cnsa2` uses ML-KEM-1024 only.
+`classical` is an explicit opt-in for legacy interop and benchmarking.
+
+## Why
+
+Most deployments still lag browsers on the server side, which leaves recorded traffic open to harvest-now-decrypt-later. UniComm closes that gap
+with vetted cryptography only: rustls with the aws-lc-rs provider, no custom crypto. One Rust core is exposed through a C ABI and thin bindings.
+
+<CardGrid>
+  <Card title="One policy, four settings" icon="setting">hybrid, pq-required, cnsa2, classical. See [TLS policies](/unicomm/policies/).</Card>
+  <Card title="Six languages" icon="laptop">Rust, Go, TypeScript, Python, C# and Java share one API shape and one set of error codes. See [Quick start](/unicomm/quickstart/).</Card>
+  <Card title="Every protocol" icon="rocket">HTTPS, HTTP/3, WSS, SSE and streaming, a relay for apps behind NAT. See [Protocols](/unicomm/protocols/).</Card>
+  <Card title="Evidence, not claims" icon="approve-check">Benchmarks and a 104-row interop matrix, with the commands that produced them. See [Benchmarks](/unicomm/benchmarks/).</Card>
+</CardGrid>
+
+## What is verified, and what is not
+
+Verified locally with one command (`task check`, or `task check-core` for the Rust and Go half):
+
+- Server matrix: 22 cases (plain, classical and post-quantum over HTTPS, WSS and HTTP/3; classical clients refused on the pq-required port).
+- Bindings: Go, Python, TypeScript, C# and Java, 30 checks, same API shape and error codes.
+- Interop and downgrade suite: 104 asserted rows passed, 0 failed, on one macOS arm64 machine.
+- CBOM: `unicomm cbom` writes a CycloneDX inventory and scans a live endpoint.
+
+Not done: no independent security audit, no browser interop run (Chrome, Firefox, Safari), benchmarks are macOS loopback only, and Linux
+and Windows were exercised far less than macOS. Details: [Security and limits](/unicomm/security/).
+
+## Try it
+
+The public demo runs the same server you can run yourself: [muthuishere.website](https://muthuishere.website). Open it in a current browser to see whether your own
+browser negotiated X25519MLKEM768, and run requests with each policy.
