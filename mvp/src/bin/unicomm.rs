@@ -53,6 +53,24 @@ enum Cmd {
     },
     /// ML-DSA-87 detached signatures for release artifacts
     Sign { #[command(subcommand)] op: SignOp },
+    /// Post-quantum primitives on files (ML-KEM sealed box, ML-DSA signatures). Prototype, not audited
+    Pqc { #[command(subcommand)] op: PqcOp },
+}
+#[derive(Subcommand)]
+enum PqcOp {
+    /// Create NAME.pub and NAME.key (0600). --alg: ml-kem-1024 (default), ml-kem-1024+x25519, ml-kem-768, ml-dsa-87, ml-dsa-65
+    Keygen { #[arg(long, default_value = "ml-kem-1024")] alg: String, #[arg(long)] out: PathBuf, #[arg(long)] force: bool },
+    /// Encrypt a file to a recipient PUBLIC key (sealed box: ML-KEM-1024 [+ X25519] -> HKDF-SHA384 -> AES-256-GCM); output is base64 text
+    Encrypt { #[arg(long)] key: PathBuf, #[arg(long = "in")] input: PathBuf, #[arg(long)] out: PathBuf,
+        /// Authenticated (not encrypted) context; must be given again to decrypt
+        #[arg(long, default_value = "")] aad: String, #[arg(long)] alg: Option<String> },
+    /// Decrypt a sealed box with the PRIVATE key
+    Decrypt { #[arg(long)] key: PathBuf, #[arg(long = "in")] input: PathBuf, #[arg(long)] out: PathBuf,
+        #[arg(long, default_value = "")] aad: String, #[arg(long)] alg: Option<String> },
+    /// Sign a file with an ML-DSA private key, writing FILE.sig (or --out)
+    Sign { #[arg(long)] key: PathBuf, #[arg(long = "in")] input: PathBuf, #[arg(long)] out: Option<PathBuf>, #[arg(long)] alg: Option<String> },
+    /// Verify FILE against FILE.sig (or --sig) with an ML-DSA public key. Exit 1 when invalid
+    Verify { #[arg(long)] key: PathBuf, #[arg(long = "in")] input: PathBuf, #[arg(long)] sig: Option<PathBuf>, #[arg(long)] alg: Option<String> },
 }
 #[derive(Subcommand)]
 enum SignOp {
@@ -485,6 +503,17 @@ public key (base64):
         Cmd::Sign { op: SignOp::Pubkey } => { println!("{}", unicomm_core::signing::public_key()?); Ok(()) }
         Cmd::Sign { op: SignOp::Sign { file, out } } => { let p = unicomm_core::signing::sign(&file, out)?; println!("signed {} -> {} (ML-DSA-87)", file.display(), p.display()); Ok(()) }
         Cmd::Sign { op: SignOp::Verify { file, sig, pubkey } } => { unicomm_core::signing::verify(&file, sig, pubkey)?; println!("OK: {} signature valid (ML-DSA-87)", file.display()); Ok(()) }
+        Cmd::Pqc { op } => {
+            use unicomm_core::pqc_cli as p;
+            let msg = match op {
+                PqcOp::Keygen { alg, out, force } => p::keygen(&alg, &out, force)?,
+                PqcOp::Encrypt { key, input, out, aad, alg } => p::encrypt(&key, &input, &out, &aad, alg.as_deref())?,
+                PqcOp::Decrypt { key, input, out, aad, alg } => p::decrypt(&key, &input, &out, &aad, alg.as_deref())?,
+                PqcOp::Sign { key, input, out, alg } => p::sign(&key, &input, out.as_deref(), alg.as_deref())?,
+                PqcOp::Verify { key, input, sig, alg } => p::verify(&key, &input, sig.as_deref(), alg.as_deref())?,
+            };
+            eprintln!("{msg}"); Ok(())
+        }
         Cmd::Agent => { use std::io::Write; let _ = std::io::stdout().write_all(include_str!("../../skills/unicomm/SKILL.md").as_bytes()); Ok(()) }
     }
 }

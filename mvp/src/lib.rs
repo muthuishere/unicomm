@@ -159,6 +159,8 @@ pub mod relay;
 pub mod ffi;
 pub mod cbom;
 pub mod signing;
+pub mod pqc;
+pub mod pqc_cli;
 
 pub mod probe {
     use super::*;

@@ -37,6 +37,14 @@ int32_t uni_server_start(const char *cert_dir, int32_t demo_insecure);
       "error":"...","hint":"..."}
    Returns 0 on success, 1 on a request error, 2 on an internal error. Always free *out_json with uni_string_free. */
 int32_t uni_request_json(const char *opts_json, char **out_json);
+/* Additive (ABI still 2). Post-quantum primitives, JSON in, JSON out; binary values are standard base64. op_json: {"op":...}
+   ops: "algorithms"; "keygen" {alg}; "encapsulate" {alg,public_key}; "decapsulate" {alg,private_key,ciphertext};
+   "sign" {alg,private_key,message}; "verify" {alg,public_key,message,signature} -> {valid};
+   "aead_seal" {key,plaintext,aad?}; "aead_open" {key,sealed,aad?}; "box_seal" {alg?,public_key,plaintext,aad?}; "box_open" {private_key,sealed,aad?}.
+   alg: ml-kem-768, ml-kem-1024, ml-kem-1024+x25519 (sealed box only), ml-dsa-65, ml-dsa-87, aes-256-gcm (keygen only).
+   *out_json: {"ok":true,...} or {"ok":false,"error_code":"BAD_INPUT"|"BAD_KEY"|"AUTH_FAILED"|"CRYPTO","error","hint"}.
+   Free with uni_string_free. Returns 0 ok, 1 error reply, 2 internal error. Prototype, not audited: see docs/pqc.md. */
+int32_t uni_pqc_json(const char *op_json, char **out_json);
 /* v1 (kept). One GET. mode: 0 = pq-required, 1 = hybrid, 2 = classical; any other value is BAD_INPUT. http3 != 0 for HTTP/3. ca_path: extra trusted CA PEM or NULL.
    *out = JSON as uni_request_json; free with uni_string_free. Returns 0 on success. */
 int32_t uni_request(const char *url, int32_t mode, int32_t http3, const char *ca_path, char **out);

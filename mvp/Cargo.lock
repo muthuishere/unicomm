@@ -1101,6 +1101,7 @@ dependencies = [
  "tower-service",
  "x509-parser",
  "yamux",
+ "zeroize",
 ]
 
 [[package]]
