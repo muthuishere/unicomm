@@ -78,5 +78,6 @@ async function run(){const u=norm($("u").value);if(!u)return;$("u").value=u;cons
   o.innerHTML=d&&Array.isArray(d.checks)?render(d):'<div class="card"><b>Could not check this address.</b> '+esc((d&&(d.error||d.message))||"No result.")+'</div>'}
  catch(e){o.innerHTML='<div class="card"><b>Could not reach the checker.</b> '+esc(e)+'</div>'}b.disabled=false}
 $("f").addEventListener("submit",e=>{e.preventDefault();run()});
+if(!location.hash||location.hash==="#"){history.replaceState(null,"","#check");$("check").scrollIntoView();$("u").focus()}
 (function(){const h=location.hash,i=h.indexOf("?");if(i<0)return;const q=new URLSearchParams(h.slice(i+1));if(q.get("url")){$("u").value=q.get("url");if(q.get("policy"))$("p").value=q.get("policy");run()}})();
 </script></body></html>
