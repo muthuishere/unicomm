@@ -58,6 +58,8 @@ enum Cmd {
     Grpc { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
     /// Codecs: encode/decode json, protobuf, flatbuffers, msgpack, cbor and the UniComm wire envelope
     Codec { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// MCP gateway: expose gRPC, HTTP/OpenAPI and other MCP servers as MCP tools, with custom credentials
+    Mcp { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
     /// Raw transports: send/listen over tcp, udp, unix, npipe, stdio with optional framing
     Net { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
     /// Raw quic:// streams and datagrams, and webtransport://
@@ -726,6 +728,7 @@ fn main() -> Result<()> {
         Cmd::Server { args } => { let mut a = vec!["unicomm server".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::server::run(a)) }
         Cmd::Grpc { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::grpc::run(args)),
         Cmd::Codec { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::codec::run(args)),
+        Cmd::Mcp { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::mcp::run(args)),
         Cmd::Net { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::transport::run(args)),
         Cmd::Quic { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::quicraw::run(args)),
         Cmd::Relay { args } => { let mut a = vec!["unicomm relay".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::relay_cli::run(a)) }

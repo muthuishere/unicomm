@@ -3,6 +3,7 @@ use rustls::crypto::{aws_lc_rs, CryptoProvider};
 use std::sync::Arc;
 
 pub mod grpc;
+pub mod mcp;
 pub mod grpc_server;
 pub mod codec;
 pub mod transport;
