@@ -28,6 +28,7 @@ use tokio_util::compat::FuturesAsyncReadCompatExt;
 
 /// Marks the end of a forwarded request (body done, failed, or the visitor went away).
 pub struct Done { st: Arc<State>, t0: Instant }
+impl Done { pub fn new(st: Arc<State>, t0: Instant) -> Done { Done { st, t0 } } }
 impl Drop for Done { fn drop(&mut self) { self.st.metrics.request_duration.observe(self.t0.elapsed()); } }
 
 pin_project! {
@@ -68,6 +69,10 @@ impl Body for RespBody {
 pin_project! {
     /// The visitor's request body, capped. `over` tells the handler why the stream failed (413, not 503).
     pub struct ReqBody { #[pin] inner: Incoming, left: u64, over: Arc<AtomicBool> }
+}
+
+impl ReqBody {
+    pub fn new(inner: Incoming, left: u64, over: Arc<AtomicBool>) -> ReqBody { ReqBody { inner, left, over } }
 }
 
 impl Body for ReqBody {
@@ -122,7 +127,7 @@ fn strip(h: &mut HeaderMap, list: &[&str]) {
 
 /// The shop's session, and how long this call waited for it. Hold only for a shop that dropped a moment ago (a phone
 /// switching networks redials in seconds).
-async fn session_for(st: &State, name: &str) -> (Option<Arc<Session>>, Duration) {
+pub(super) async fn session_for(st: &State, name: &str) -> (Option<Arc<Session>>, Duration) {
     match st.hub.lookup(name) {
         Lookup::Live(s) => (Some(s), Duration::ZERO),
         other => {
