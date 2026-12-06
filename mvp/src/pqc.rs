@@ -45,7 +45,7 @@ const LABEL: &[u8] = b"unicomm-sealedbox-v1";
 pub struct PqcError { pub code: &'static str, pub msg: String, pub hint: String }
 impl PqcError {
     fn new(code: &'static str, msg: impl Into<String>, hint: impl Into<String>) -> Self { PqcError { code, msg: msg.into(), hint: hint.into() } }
-    fn bad(msg: impl Into<String>, hint: impl Into<String>) -> Self { Self::new("BAD_INPUT", msg, hint) }
+    pub fn bad(msg: impl Into<String>, hint: impl Into<String>) -> Self { Self::new("BAD_INPUT", msg, hint) }
     fn key(msg: impl Into<String>, hint: impl Into<String>) -> Self { Self::new("BAD_KEY", msg, hint) }
     fn crypto(what: &str) -> Self { Self::new("CRYPTO", format!("{what} failed inside aws-lc-rs"), "this should not happen with valid inputs; please report it") }
     pub fn to_json(&self) -> Value { json!({"ok": false, "error_code": self.code, "error": self.msg, "hint": self.hint}) }

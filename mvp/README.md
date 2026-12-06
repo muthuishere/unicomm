@@ -63,6 +63,13 @@ unicomm doctor
 ```
 Home: `~/.unicomm` (or `$UNICOMM_HOME`). Local-CA certificates only work where the CA is trusted (dev, staging, internal mTLS). Public domains use Let's Encrypt.
 
+## Post-quantum primitives beyond TLS: `unicomm pqc`, `uni_pqc_json`, `/playground`
+
+ML-KEM-768/1024, ML-DSA-65/87, AES-256-GCM and a hybrid sealed box (ML-KEM-1024 [+ X25519] -> HKDF-SHA384 -> AES-256-GCM), all from aws-lc-rs, for apps
+that need them directly. Rust module `src/pqc.rs`, C function `uni_pqc_json` (additive, ABI stays 2), wrappers in the five bindings, CLI
+`unicomm pqc keygen|encrypt|decrypt|sign|verify`, and a labelled server-side demo at `/playground` (no WebAssembly build exists; see the doc).
+Prototype, not audited. Standards mapping (FIPS 203, FIPS 204, CNSA 2.0), formats and what the tests do and do not prove: `../docs/pqc.md`.
+
 ## TLS policy (MVP 0.3)
 - **Policy:** configurable on every listener, client, the C ABI and every binding; default `hybrid`. Use `pq-required` (or `cnsa2`) where downgrade is forbidden, e.g. NSA advisory PP-26-4956 (Dec 2026): "exclusively use the approved cryptography profile". `profile: "default"` is an alias of `hybrid`.
 - **Policies:** `hybrid` = X25519MLKEM768, X25519, secp256r1, secp384r1 (TLS 1.3, 1.2 allowed over TCP). `pq-required` = X25519MLKEM768 only (RFC 10024). `classical` = X25519, secp256r1, secp384r1. `cnsa2` = MLKEM1024 only, TLS_AES_256_GCM_SHA384, and ML-DSA-87 certificates where the stack allows (ADR-0016). It is for NSS and native/internal links; browsers can't do it. The bindings accept `policy: "cnsa2"`. `pq-mvp --profile cnsa2` adds a cnsa2 listener on **:8445** (MLKEM1024, TLS13_AES_256_GCM_SHA384, an ML-DSA-87 leaf under the P-384 root).
