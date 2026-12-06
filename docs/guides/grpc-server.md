@@ -23,6 +23,33 @@ unicomm grpc serve --listen 127.0.0.1:50051 --desc hello.desc \
 
 Keys are `pkg.Service/Method` (or `pkg.Service.Method`); values are proto3 JSON. For server-streaming methods an array is the sequence of responses; for bidi methods one response per request, cycling. `{"_grpc_error": {...}}` makes the method fail. A mock that matches no method, or does not fit the response type, is rejected at startup. Requests are validated against the input type (INVALID_ARGUMENT). Unmocked methods answer UNIMPLEMENTED. `--mock-file FILE` takes the same JSON from a file (repeatable).
 
+## Simulator: generated data, config file, REST transcoding, record/replay, admin
+
+With `--desc` (or `--config`) every method of the descriptor set gets a handler. Per call it picks, in this order: `match` rule, `sequence`, configured `error`, `http` mapping, configured `response`, **replay** (`--replay`), **gRPC backend** (`--backend`), **HTTP backend** (`--http-backend`), then **generated** data (unless `--no-generate`), else UNIMPLEMENTED. At startup it prints `serving N services, M methods: Svc/Method=generated|mock|http|grpc-backend|replay, ...` (also in the `ready` event as `summary` and `methods`).
+
+Config file (`--config unicomm-grpc.json`, flags override it; relative `desc` paths resolve against the cwd, then the config's directory):
+
+```json
+{ "desc": "api.desc", "listen": "127.0.0.1:50051", "policy": "hybrid",
+  "defaults": {"latencyMs": 0, "jitterMs": 0, "errorRate": 0.0, "generate": true, "streamCount": 3, "streamIntervalMs": 0},
+  "forwardHeaders": ["x-token"], "seed": 7,
+  "methods": { "pkg.Svc/Method": {
+      "response": {"..": ".."},                 "error": {"code": "NOT_FOUND", "message": ".."},
+      "latencyMs": 50, "jitterMs": 10, "errorRate": 0.1, "streamCount": 5, "streamIntervalMs": 100,
+      "match": [ {"when": {"user.id": "42"}, "response": {}}, {"when": {"id": {"regex": "^tmp-"}}, "error": {"code": 5}} ],
+      "sequence": [ {"error": {"code": "UNAVAILABLE"}}, {"response": {}} ],
+      "http": {"method": "GET", "url": "/users/{id}", "headers": {"x-k": "{id}"}, "body": "json|none|{template}", "responseMap": {"data": "."}, "errorMap": {"404": "NOT_FOUND"}} } },
+  "backend": {"grpc": "host:port"} , "record": "dir", "replay": "dir", "admin": "127.0.0.1:9100" }
+```
+
+- Matching and path lookups use proto field names (`user_id`); camelCase or other case works too. `when` values compare loosely (5 equals "5"); `{"regex": ".."}` matches the string form. First matching rule wins. `sequence` is a per-method counter that cycles; admin `POST /reset` zeroes it. A config response that does not fit the output type, an unknown method or a bad regex is rejected (at startup; on hot reload the old config stays).
+- **Generated data** is built from the output message: field-name-aware (email, name, id/uuid, url, phone, city, price, count, *_at timestamps, status, ...), enums (non-zero), repeated 1-3, maps, nested (depth 3), one oneof member, Timestamp/Duration/wrappers. With `--seed N` the same request on the same method gives the same data (keyed by seed + method + request), on any server; without a seed data differs per call. Map entries have no defined wire order, so compare decoded messages, not bytes.
+- **Latency / errors**: `--latency MS --jitter MS --error-rate F` (or per method / `defaults`); jitter adds 0..J ms. Error rate fails with UNAVAILABLE. `--chaos [--chaos-rate F]` fails ~20% of calls: UNAVAILABLE, DEADLINE_EXCEEDED, or (server streams) a stream cut after the first message with UNAVAILABLE. The cut is a gRPC status, not a TCP reset.
+- **Hot reload**: with `--config` the file is polled every 200 ms and reloaded on change (`--no-watch` turns it off; `--watch` is accepted). Reloaded: defaults, methods, forwardHeaders. Not reloaded (restart): desc, listen, policy, backend, record, replay, seed. Admin `POST /reload` forces it.
+- **REST transcoding** (`http` on a method, `--map 'pkg.Svc/Method=GET /users/{id}'`, or `--http-backend URL` with `google.api.http` annotations found in the descriptor; with a base URL and no mapping a method becomes `POST /pkg.Svc/Method` with the request as JSON). `{id}` / `{a.b}` fill from the request (an empty value is INVALID_ARGUMENT); other non-default fields become the query (GET, DELETE) or the JSON body (annotation `body: "field"` / `"*"` supported). The JSON answer is decoded into the output message ignoring unknown fields (a bare array fills a message's only repeated field; `responseMap` renames `from` -> `to`, dotted paths, `"."` merges). Status: 400 INVALID_ARGUMENT, 401 UNAUTHENTICATED, 403 PERMISSION_DENIED, 404 NOT_FOUND, 409 ALREADY_EXISTS, 429 RESOURCE_EXHAUSTED, 500 INTERNAL, 501 UNIMPLEMENTED, 502/503 UNAVAILABLE, 504 and timeouts DEADLINE_EXCEEDED (the call's `grpc-timeout` is the upstream timeout, else 30 s), connect failure UNAVAILABLE; `errorMap` overrides. `--forward-header NAME` copies that gRPC metadata key. Server-streaming methods read NDJSON, SSE (`data:` events, `[DONE]` ends) or a JSON array as messages. An https upstream uses the same PQ policy as the listener (`--policy`, `--http-ca FILE`); each call prints an `upstream` JSON line with the negotiated key exchange, and `/calls` carries it.
+- **Record / replay**: `--record DIR` stores every unary or server-streaming call forwarded to a gRPC or HTTP backend as `DIR/NNNN-Svc.Method.json` (method, request, response, status, timing_ms, via, upstream) and keeps `DIR/unicomm-grpc.json` up to date, one `match` rule per distinct request: edit it and serve it with `--config`. `--replay DIR` answers a call whose method and request equal a recording (defaults ignored; repeats cycle through repeated recordings), status included; anything else falls through to the backend or generated data.
+- **Admin**: `--admin 127.0.0.1:PORT` is read-only JSON over HTTP/1.1, plain only on loopback; any other address (or `--admin-tls`) is served over TLS with the server certificate and the `--policy`. `GET /health`, `/methods` (kind, mode, calls, errors), `/calls?limit=N` (newest first; request, response, status, latency_ms, peer, key_exchange, upstream; last 500 kept), `/connections` (peer, key exchange, call count), `/config` (config in effect, seed, chaos, backends); `POST /reset` clears calls and counters, `POST /reload` re-reads the config.
+
 ## What it does
 
 - Framing, trailers: 5-byte message framing, `grpc-status` and percent-encoded `grpc-message` in trailers (trailers-only when it fails before any message). Identity encoding only (a compressed message or `grpc-encoding` other than identity is UNIMPLEMENTED).
@@ -45,6 +72,8 @@ let running = grpc_server::start(server, ListenOpts::default()).await?;      // 
 `GrpcServer::handle(request, ConnInfo, budget)` serves one call from any hyper/axum h2 connection and `serve_connection` serves a whole h2 connection, so `unicomm server` can mount it later (not wired in this change).
 
 ## Honest limits
+
+- Simulator: only methods of the `--desc` set are tracked in the admin views (echo, health and reflection are not). Client-streaming and bidi methods are not recorded or replayed (bidi answers each request like a unary call; a client stream is answered from its first message); with a gRPC backend and no explicit mock they pass through untouched. Chaos does not reset TCP connections. Config hot reload is by polling; descriptors are fixed at start. OpenAPI-derived mappings are consumed as `methods.*.http` entries; there is no OpenAPI parser here. HTTP upstream is one HTTP/1.1 connection per call (no pooling, no redirects, no HTTP/2).
 
 - Prototype; no auth, no per-call interceptors, no compression, no HTTP/3 or HTTP/1.1 (grpc-web) support, no client-side load balancing.
 - Backend forwarding is one pooled h2 connection; the backend's initial response metadata is not forwarded (trailers and messages are); a request cancelled by the client resets the backend stream.

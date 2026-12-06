@@ -47,6 +47,7 @@ rmp-serde = "1"
 ciborium = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10" # grpc pull: OpenAPI YAML specs
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] } # grpc simulator: match rules {"regex": ...}
 wtransport = { version = "0.7.2", default-features = false, features = ["quinn", "dangerous-configuration"] }
 
 [[bin]]
