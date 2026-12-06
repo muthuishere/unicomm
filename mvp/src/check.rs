@@ -34,7 +34,7 @@ fn ck(id: &str, label: &str, status: Status, detail: impl Into<String>, fix: imp
 }
 
 #[derive(Clone, Debug)]
-pub struct Report { pub target: String, pub checks: Vec<Check>, pub post_quantum: bool }
+pub struct Report { pub target: String, pub checks: Vec<Check>, pub post_quantum: bool, pub protocols: Option<Value> }
 impl Report {
     pub fn summary(&self) -> (usize, usize, usize) {
         let n = |s| self.checks.iter().filter(|c| c.status == s).count();
@@ -42,12 +42,14 @@ impl Report {
     }
     pub fn json(&self) -> Value {
         let (pass, warn, fail) = self.summary();
-        json!({
+        let mut v = json!({
             "target": self.target,
             "checks": self.checks.iter().map(|c| json!({"id": c.id, "label": c.label, "status": c.status.json(), "detail": c.detail, "fix": c.fix})).collect::<Vec<_>>(),
             "summary": {"pass": pass, "warn": warn, "fail": fail},
             "post_quantum": self.post_quantum,
-        })
+        });
+        if let Some(p) = &self.protocols { v["protocols"] = p.clone(); } // endpoint checks only; folder checks keep the original shape
+        v
     }
     /// 4 on any fail (same as cbom), else 0.
     pub fn exit_code(&self) -> i32 { if self.checks.iter().any(|c| c.status == Status::Fail) { 4 } else { 0 } }
@@ -207,7 +209,7 @@ fn hs_of(s: &tokio_rustls::client::TlsStream<TcpStream>, t0: Instant) -> Hs {
 
 async fn handshake(addr: SocketAddr, host: &str, o: Offer, to: Duration) -> Result<Hs> {
     let t0 = Instant::now();
-    let s = connect_tls(addr, host, offer_cfg(o, &[b"http/1.1"])?, to).await?;
+    let s = connect_tls(addr, host, offer_cfg(o, &[b"h2", b"http/1.1"])?, to).await?; // h2 too, so a gRPC-only (h2-only) server is judged on its key exchange
     Ok(hs_of(&s, t0))
 }
 
@@ -250,14 +252,63 @@ async fn wss_probe(addr: SocketAddr, t: &Target, path: &str, to: Duration) -> Re
     Ok((hs.group, format!("upgrade 101 on {path}")))
 }
 
-async fn quic_probe(addr: SocketAddr, host: &str, to: Duration) -> Result<String> {
+/// What the server's HTTP/3 control stream SETTINGS say (RFC 9114 7.2.4 / draft-ietf-webtrans-http3). Advertisement only:
+/// no WebTransport session is opened, so "offered" means "the server announces support", not "a session was accepted".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct H3Settings { read: bool, webtransport: bool, connect_protocol: bool, datagram: bool }
+
+fn varint(b: &[u8]) -> Option<(u64, usize)> {
+    let n = 1usize << (b.first()? >> 6);
+    if b.len() < n { return None; }
+    Some((b[..n].iter().enumerate().fold(0u64, |a, (i, x)| (a << 8) | if i == 0 { (x & 0x3f) as u64 } else { *x as u64 }), n))
+}
+
+/// Parse a control-stream prefix: stream type 0, then a SETTINGS (0x04) frame. None = need more bytes or not a control stream.
+fn parse_h3_settings(b: &[u8]) -> Option<H3Settings> {
+    let (ty, a) = varint(b)?;
+    if ty != 0 { return None; }
+    let (ft, c) = varint(&b[a..])?;
+    let (len, d) = varint(&b[a + c..])?;
+    if ft != 4 { return None; }
+    let start = a + c + d;
+    let mut p = b.get(start..start.checked_add(len as usize)?)?;
+    let mut s = H3Settings { read: true, ..Default::default() };
+    while !p.is_empty() {
+        let (id, i) = varint(p)?;
+        let (val, j) = varint(&p[i..])?;
+        p = &p[i + j..];
+        match id { 0x08 => s.connect_protocol = val != 0, 0x33 => s.datagram = val != 0,
+            0x2b60_3742 | 0x14e9_cd29 | 0xc671_706a => s.webtransport |= val != 0, _ => {} }
+    }
+    Some(s)
+}
+
+async fn read_h3_settings(conn: &quinn::Connection, to: Duration) -> H3Settings {
+    let fut = async {
+        for _ in 0..6 {
+            let mut rx = conn.accept_uni().await.ok()?;
+            let (mut buf, mut tmp) = (Vec::new(), [0u8; 256]);
+            while buf.len() < 1024 {
+                let n = rx.read(&mut tmp).await.ok()??;
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(s) = parse_h3_settings(&buf) { return Some(s); }
+                if matches!(varint(&buf), Some((t, _)) if t != 0) { break; } // QPACK or grease stream: next one
+            }
+        }
+        None
+    };
+    tokio::time::timeout(to, fut).await.ok().flatten().unwrap_or_default()
+}
+
+async fn quic_probe(addr: SocketAddr, host: &str, to: Duration) -> Result<(String, H3Settings)> {
     let cfg = offer_cfg(Offer::Hybrid, &[b"h3"])?;
     let mut ep = quinn::Endpoint::client(if addr.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? })?;
     ep.set_default_client_config(quic_client(cfg)?);
     let conn = tokio::time::timeout(to, ep.connect(addr, host).map_err(|e| anyhow!("{e}"))?).await.map_err(|_| anyhow!("QUIC handshake timed out (UDP blocked, or no HTTP/3 here)"))?.map_err(|e| anyhow!("{e}"))?;
     let g = quic_conn_group(&conn, Kx::Prefer);
+    let st = read_h3_settings(&conn, to.min(Duration::from_secs(2))).await;
     conn.close(0u32.into(), b"done");
-    Ok(g)
+    Ok((g, st))
 }
 
 async fn trust_probe(addr: SocketAddr, host: &str, to: Duration) -> Result<()> {
@@ -273,6 +324,86 @@ fn hsts_max_age(v: &str) -> Option<u64> {
     v.split(';').map(str::trim).find_map(|d| d.to_ascii_lowercase().strip_prefix("max-age=").map(|x| x.trim_matches('"').to_string())).and_then(|x| x.parse().ok())
 }
 
+// ---------- gRPC probe ----------
+
+#[derive(Clone, Debug, Default)]
+struct GrpcProbe {
+    alpn: Option<String>, group: String,
+    detected: bool, grpc_status: Option<i32>,
+    /// Some(Some(code)) = answered, Some(None) unreachable by this probe; health: grpc-status of Health/Check (+ serving status).
+    health_status: Option<i32>, health_serving: Option<i32>,
+    reflection_status: Option<i32>, reflection_version: &'static str, services: Vec<String>,
+}
+
+struct Rpc { content_type: Option<String>, grpc_status: Option<i32>, msg: Vec<u8> }
+
+/// One unary-shaped gRPC request on an open h2 connection; the response body is capped at 64 KiB.
+async fn grpc_rpc(tx: &mut hyper::client::conn::http2::SendRequest<http_body_util::Full<bytes::Bytes>>, authority: &str, path: &str, msg: &[u8]) -> Result<Rpc> {
+    use http_body_util::BodyExt;
+    let mut body = Vec::with_capacity(5 + msg.len());
+    body.push(0); body.extend_from_slice(&(msg.len() as u32).to_be_bytes()); body.extend_from_slice(msg);
+    let req = hyper::Request::post(format!("https://{authority}{path}")).header("content-type", "application/grpc").header("te", "trailers")
+        .header("user-agent", concat!("unicomm-check/", env!("CARGO_PKG_VERSION"))).body(http_body_util::Full::new(bytes::Bytes::from(body)))?;
+    let res = tx.send_request(req).await?;
+    let hv = |h: &hyper::HeaderMap, n: &str| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let content_type = hv(res.headers(), "content-type");
+    let mut grpc_status = hv(res.headers(), "grpc-status").and_then(|s| s.parse().ok());
+    let mut data = Vec::new();
+    let mut b = res.into_body();
+    while let Some(f) = b.frame().await {
+        let f = f?;
+        if let Some(d) = f.data_ref() { if data.len() + d.len() > 64 * 1024 { break } data.extend_from_slice(d); }
+        else if let Ok(t) = f.into_trailers() { grpc_status = grpc_status.or_else(|| hv(&t, "grpc-status").and_then(|s| s.parse().ok())); }
+    }
+    let msg = if data.len() >= 5 { let n = u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize; data.get(5..5 + n).map(<[u8]>::to_vec).unwrap_or_default() } else { Vec::new() };
+    Ok(Rpc { content_type, grpc_status, msg })
+}
+
+/// Offer h2 (+ http/1.1), and when the server picks h2 send two read-only gRPC probes: grpc.health.v1 Check with an empty
+/// message, and reflection ListServices. Detected = a response with content-type application/grpc* or a grpc-status.
+/// Sends nothing else; the dialed address is the already guarded one.
+async fn grpc_probe(addr: SocketAddr, host: &str, authority: &str, to: Duration) -> Result<GrpcProbe> {
+    use prost::Message;
+    use crate::grpc_server::pb::*;
+    let s = connect_tls(addr, host, offer_cfg(Offer::Hybrid, &[b"h2", b"http/1.1"])?, to).await?;
+    let (alpn, group) = { let c = s.get_ref().1;
+        (c.alpn_protocol().map(|a| String::from_utf8_lossy(a).into_owned()), c.negotiated_key_exchange_group().map(|g| format!("{:?}", g.name())).unwrap_or("none".into())) };
+    let mut p = GrpcProbe { alpn: alpn.clone(), group, ..Default::default() };
+    if alpn.as_deref() != Some("h2") { return Ok(p); }
+    let (mut tx, conn) = hyper::client::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new()).handshake(hyper_util::rt::TokioIo::new(s)).await?;
+    let conn_task = tokio::spawn(async move { let _ = conn.await; });
+    let work = async {
+        let seen = |r: &Rpc| r.grpc_status.is_some() || r.content_type.as_deref().is_some_and(|c| c.starts_with("application/grpc"));
+        let h = grpc_rpc(&mut tx, authority, "/grpc.health.v1.Health/Check", &[]).await?;
+        p.detected = seen(&h);
+        p.grpc_status = h.grpc_status;
+        if p.detected {
+            p.health_status = h.grpc_status;
+            if h.grpc_status == Some(0) { p.health_serving = HealthCheckResponse::decode(h.msg.as_slice()).ok().map(|r| r.status); }
+            let req = ServerReflectionRequest { host: String::new(), message_request: Some(reflection_request::MessageRequest::ListServices("*".into())) }.encode_to_vec();
+            for (ver, path) in [("v1", "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"), ("v1alpha", "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo")] {
+                let r = grpc_rpc(&mut tx, authority, path, &req).await?;
+                p.reflection_status = r.grpc_status;
+                if r.grpc_status == Some(0) {
+                    p.reflection_version = ver;
+                    if let Ok(ServerReflectionResponse { message_response: Some(reflection_response::MessageResponse::ListServicesResponse(l)), .. }) = ServerReflectionResponse::decode(r.msg.as_slice()) {
+                        p.services = l.service.into_iter().map(|s| s.name).take(50).collect();
+                    }
+                    break;
+                }
+                if r.grpc_status != Some(12) { break; } // only UNIMPLEMENTED means "try the older service name"
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let r = tokio::time::timeout(to, work).await;
+    conn_task.abort();
+    match r { Ok(Ok(())) => {}, Ok(Err(e)) if !p.detected => return Err(e), _ => {} } // keep what was learned before a later failure
+    Ok(p)
+}
+
+fn grpc_code_name(c: i32) -> String { format!("{} ({})", c, crate::grpc::frame::Code::from_i32(c).name()) }
+
 // ---------- the endpoint check ----------
 
 const FIX_PQ: &str = "enable X25519MLKEM768 on the server/TLS terminator (OpenSSL 3.5+, Go 1.24+, rustls prefer-post-quantum, current nginx/Caddy/Cloudflare)";
@@ -287,7 +418,7 @@ pub async fn check_url(input: &str, o: &Opts) -> Result<Report> {
     if t.plain() {
         if o.guard == Guard::Strict { bail!("only https:// and wss:// targets are allowed"); }
         let st = if o.policy.requires_pq() { Status::Fail } else { Status::Warn };
-        return Ok(Report { target: t.display(), post_quantum: false, checks: vec![ck("plain-transport", "Transport encryption", st,
+        return Ok(Report { target: t.display(), post_quantum: false, protocols: None, checks: vec![ck("plain-transport", "Transport encryption", st,
             format!("{} is plaintext: no TLS, so no key exchange to check", t.display()), format!("serve it over {} (TLS 1.3 with X25519MLKEM768)", if t.scheme == "ws" { "wss://" } else { "https://" }))] });
     }
     let inner = async {
@@ -296,7 +427,7 @@ pub async fn check_url(input: &str, o: &Opts) -> Result<Report> {
     };
     match tokio::time::timeout(o.timeout, inner).await {
         Ok(r) => r,
-        Err(_) => Ok(Report { target: t.display(), post_quantum: false, checks: vec![ck("timeout", "Completed in time", Status::Fail, format!("no answer within {}s", o.timeout.as_secs()), "check reachability, firewall and that the host speaks TLS on this port")] }),
+        Err(_) => Ok(Report { target: t.display(), post_quantum: false, protocols: None, checks: vec![ck("timeout", "Completed in time", Status::Fail, format!("no answer within {}s", o.timeout.as_secs()), "check reachability, firewall and that the host speaks TLS on this port")] }),
     }
 }
 
@@ -306,22 +437,30 @@ async fn probe_endpoint(t: &Target, addr: SocketAddr, o: &Opts) -> Report {
     let ws_path = o.ws_path.clone().or_else(|| t.wss().then(|| t.path.clone()));
     let main = async {
         let t0 = Instant::now();
-        let mut s = connect_tls(addr, host, offer_cfg(Offer::Hybrid, &[b"http/1.1"])?, to).await?;
+        let mut s = match connect_tls(addr, host, offer_cfg(Offer::Hybrid, &[b"http/1.1"])?, to).await {
+            Ok(s) => s,
+            Err(e) => { // an h2-only server (gRPC) refuses http/1.1 ALPN: still judge its TLS, just without HTTP headers
+                let t1 = Instant::now();
+                let s = connect_tls(addr, host, offer_cfg(Offer::Hybrid, &[b"h2"])?, to).await.map_err(|_| e)?;
+                return Ok::<_, anyhow::Error>((hs_of(&s, t1), Err(anyhow!("server speaks h2 only (no HTTP/1.1)"))));
+            }
+        };
         let hs = hs_of(&s, t0);
         let http = match tokio::time::timeout(to, http_head(&mut s, get_req(t))).await { Ok(r) => r, Err(_) => Err(anyhow!("no HTTP response within {}s", to.as_secs())) };
         Ok::<_, anyhow::Error>((hs, http))
     };
     let wss_fut = async { match &ws_path { Some(p) => Some(wss_probe(addr, t, p, to).await), None => None } };
-    let (main, pq, classical, m1024, quic, trust, wss) = tokio::join!(
+    let authority = t.host_header();
+    let (main, pq, classical, m1024, quic, trust, wss, grpc) = tokio::join!(
         main, handshake(addr, host, Offer::PqOnly, to), handshake(addr, host, Offer::Classical, to), handshake(addr, host, Offer::Mlkem1024, to),
-        quic_probe(addr, host, to), trust_probe(addr, host, to), wss_fut);
+        quic_probe(addr, host, to), trust_probe(addr, host, to), wss_fut, grpc_probe(addr, host, &authority, to));
     let tgt = t.display();
     let mut checks = Vec::new();
     let (hs, http) = match main {
         Ok(x) => x,
         Err(e) => {
             checks.push(ck("reachable", "TLS handshake", Status::Fail, format!("handshake with {addr} failed: {e}"), "check the host, port, firewall and that the port serves TLS; a PQ-only server must still accept a client that offers X25519MLKEM768"));
-            return Report { target: tgt, checks, post_quantum: false };
+            return Report { target: tgt, checks, post_quantum: false, protocols: None };
         }
     };
     let pq_ok = is_pq(&hs.group);
@@ -373,8 +512,8 @@ async fn probe_endpoint(t: &Target, addr: SocketAddr, o: &Opts) -> Report {
         _ => ck("alt-svc", "HTTP/3 advertised (Alt-Svc)", Status::Info, "no Alt-Svc h3 entry: browsers will not upgrade to HTTP/3", "add an Alt-Svc: h3=\":443\" header if the server speaks HTTP/3"),
     });
     checks.push(match &quic {
-        Ok(g) if is_pq(g) => ck("http3", "HTTP/3 (QUIC) handshake", Status::Pass, format!("QUIC handshake ok, group {g}"), ""),
-        Ok(g) => ck("http3", "HTTP/3 (QUIC) handshake", if o.policy.requires_pq() { Status::Fail } else { Status::Warn }, format!("QUIC handshake ok but group {g}: not post-quantum on HTTP/3"), "enable X25519MLKEM768 in the QUIC/HTTP/3 stack as well"),
+        Ok((g, _)) if is_pq(g) => ck("http3", "HTTP/3 (QUIC) handshake", Status::Pass, format!("QUIC handshake ok, group {g}"), ""),
+        Ok((g, _)) => ck("http3", "HTTP/3 (QUIC) handshake", if o.policy.requires_pq() { Status::Fail } else { Status::Warn }, format!("QUIC handshake ok but group {g}: not post-quantum on HTTP/3"), "enable X25519MLKEM768 in the QUIC/HTTP/3 stack as well"),
         Err(e) if alt.is_some() => ck("http3", "HTTP/3 (QUIC) handshake", Status::Warn, format!("Alt-Svc advertises h3 but QUIC failed: {e:#}"), "open udp/443 (or the advertised port) or drop the Alt-Svc header"),
         Err(e) => ck("http3", "HTTP/3 (QUIC) handshake", Status::Info, format!("no HTTP/3 on udp/{}: {e:#}", t.port), ""),
     });
@@ -392,7 +531,60 @@ async fn probe_endpoint(t: &Target, addr: SocketAddr, o: &Opts) -> Report {
         (Some(_), Some(Ok((g, d)))) => ck("wss", "WSS upgrade", Status::Fail, format!("{d}, but group {g} is not post-quantum"), FIX_PQ),
         (Some(p), Some(Err(e))) => ck("wss", "WSS upgrade", Status::Fail, format!("{p}: {e:#}"), "check the path, that the server upgrades WebSocket on it, and any proxy Upgrade headers"),
     });
-    Report { target: tgt, checks, post_quantum: pq_ok }
+    // ---- gRPC / QUIC / WebTransport rows (read-only probes on the same guarded address; never raw TCP/UDP to other hosts) ----
+    let pq_fail = if o.policy.requires_pq() { Status::Fail } else { Status::Warn };
+    let grpc_json: Value = match &grpc {
+        Err(e) => {
+            checks.push(ck("alpn-h2", "HTTP/2 offered (ALPN h2)", Status::Skip, format!("unknown: probe failed: {e:#}"), ""));
+            checks.push(ck("grpc", "gRPC", Status::Skip, "unknown: the HTTP/2 probe did not complete", ""));
+            json!({"detected": null, "state": "unknown"})
+        }
+        Ok(g) => {
+            let h2 = g.alpn.as_deref() == Some("h2");
+            checks.push(if h2 { ck("alpn-h2", "HTTP/2 offered (ALPN h2)", Status::Pass, "server selected h2 via ALPN", "") }
+                else { ck("alpn-h2", "HTTP/2 offered (ALPN h2)", Status::Info, format!("ALPN selected {}: no HTTP/2, so no gRPC", g.alpn.as_deref().unwrap_or("nothing")), "enable h2 in the TLS terminator if you serve gRPC") });
+            if !g.detected {
+                checks.push(ck("grpc", "gRPC", Status::Info, if h2 { "not detected: no application/grpc answer to a Health/Check probe" } else { "not detected: h2 not offered" }, ""));
+            } else {
+                checks.push(ck("grpc", "gRPC", Status::Pass, format!("detected: application/grpc answered, grpc-status {}", g.grpc_status.map(grpc_code_name).unwrap_or("none".into())), ""));
+                checks.push(match (g.health_status, g.health_serving) {
+                    (Some(0), s) => ck("grpc-health", "gRPC health service", Status::Pass, format!("grpc.health.v1.Health/Check answered, {}", match s { Some(1) => "SERVING".to_string(), Some(2) => "NOT_SERVING".into(), Some(n) => format!("status {n}"), None => "status unreadable".into() }), ""),
+                    (Some(c), _) => ck("grpc-health", "gRPC health service", Status::Info, format!("grpc.health.v1.Health/Check returned {}", grpc_code_name(c)), "implement grpc.health.v1.Health so load balancers and probes can check it"),
+                    _ => ck("grpc-health", "gRPC health service", Status::Skip, "unknown", ""),
+                });
+                checks.push(match g.reflection_status {
+                    Some(0) => ck("grpc-reflection", "gRPC reflection", Status::Info, format!("enabled ({}): {} service(s) listed{}", g.reflection_version, g.services.len(), if g.services.is_empty() { String::new() } else { format!(": {}", g.services.join(", ")) }),
+                        "reflection publishes your API schema to anyone who can connect; fine for dev, disable it in production unless intended"),
+                    Some(12) => ck("grpc-reflection", "gRPC reflection", Status::Pass, "not enabled (UNIMPLEMENTED)", ""),
+                    Some(c) => ck("grpc-reflection", "gRPC reflection", Status::Info, format!("not readable: {}", grpc_code_name(c)), ""),
+                    None => ck("grpc-reflection", "gRPC reflection", Status::Skip, "unknown", ""),
+                });
+                checks.push(if is_pq(&g.group) { ck("grpc-kx", "gRPC key exchange", Status::Pass, format!("h2 connection negotiated {}", g.group), "") }
+                    else { ck("grpc-kx", "gRPC key exchange", pq_fail, format!("h2 connection negotiated {}: not post-quantum", g.group), FIX_PQ) });
+            }
+            json!({"detected": g.detected, "state": if g.detected { "detected" } else { "not detected" }, "alpn_h2": h2, "alpn": g.alpn,
+                "grpc_status": g.grpc_status, "health": g.detected.then(|| json!({"grpc_status": g.health_status, "serving_status": g.health_serving})),
+                "reflection": g.detected.then(|| json!({"enabled": g.reflection_status.map(|c| c == 0), "grpc_status": g.reflection_status, "version": g.reflection_version, "services": g.services})),
+                "key_exchange": g.group, "post_quantum": is_pq(&g.group)})
+        }
+    };
+    let (wt_row, wt_json) = match &quic {
+        Err(_) => (ck("webtransport", "WebTransport", Status::Skip, "unknown: no HTTP/3 handshake, so no SETTINGS to read", ""), json!({"state": "unknown"})),
+        Ok((_, s)) if !s.read => (ck("webtransport", "WebTransport", Status::Skip, "unknown: HTTP/3 answered but its SETTINGS were not read in time", ""), json!({"state": "unknown"})),
+        Ok((_, s)) if s.webtransport => (ck("webtransport", "WebTransport", Status::Pass, format!("offered: SETTINGS announce WebTransport (extended CONNECT {}, datagrams {}); no session was opened", if s.connect_protocol { "on" } else { "off" }, if s.datagram { "on" } else { "off" }), ""),
+            json!({"state": "offered", "settings_read": true, "connect_protocol": s.connect_protocol, "h3_datagram": s.datagram})),
+        Ok((_, s)) => (ck("webtransport", "WebTransport", Status::Info, "not detected: HTTP/3 SETTINGS do not announce WebTransport", ""), json!({"state": "not detected", "settings_read": true, "connect_protocol": s.connect_protocol, "h3_datagram": s.datagram})),
+    };
+    checks.push(wt_row);
+    let quic_json = match &quic {
+        Ok((g, _)) => json!({"http3": "detected", "alt_svc": alt, "key_exchange": g, "post_quantum": is_pq(g)}),
+        Err(_) if alt.is_some() => json!({"http3": "advertised but unreachable", "alt_svc": alt}),
+        // UDP/443 silence cannot tell "no QUIC" from "UDP filtered", so it is not claimed as absence.
+        Err(_) => json!({"http3": "not detected", "alt_svc": alt, "note": "no QUIC answer on this udp port; a filtered path looks the same"}),
+    };
+    let protocols = json!({"grpc": grpc_json, "quic": quic_json, "webtransport": wt_json,
+        "raw_quic": {"state": "unknown", "note": "raw QUIC uses private ALPNs, so a generic probe cannot tell; test it with unicomm quic"}});
+    Report { target: tgt, checks, post_quantum: pq_ok, protocols: Some(protocols) }
 }
 
 // ---------- rate limit (used by the public /api routes) ----------
@@ -562,7 +754,7 @@ pub async fn check_dir(dir: &Path, o: &Opts, max: usize) -> Result<Report> {
         }
     }
     if skipped > 0 { checks.push(ck("endpoint-limit", "Endpoint limit", Status::Info, format!("{skipped} more endpoint(s) not probed (--max {max})"), "raise --max to check them")); }
-    Ok(Report { target: dir.display().to_string(), checks, post_quantum: all_pq })
+    Ok(Report { target: dir.display().to_string(), checks, post_quantum: all_pq, protocols: None })
 }
 
 #[cfg(test)]
@@ -595,6 +787,19 @@ mod tests {
         }
     }
     #[test]
+    fn h3_settings_parse() {
+        // control stream type 0, SETTINGS frame: ENABLE_CONNECT_PROTOCOL=1, H3_DATAGRAM=1, ENABLE_WEBTRANSPORT=1 (4-byte id 0x2b603742)
+        let wt = [0u8, 4, 10, 0x08, 1, 0x40, 0x33, 1, 0xab, 0x60, 0x37, 0x42, 1];
+        let mut b = wt.to_vec(); b[2] = (b.len() - 3) as u8;
+        assert_eq!(parse_h3_settings(&b), Some(H3Settings { read: true, webtransport: true, connect_protocol: true, datagram: true }));
+        let plain = [0u8, 4, 2, 0x06, 0x40]; // MAX_FIELD_SECTION_SIZE-ish, truncated varint value -> not parsed
+        assert!(parse_h3_settings(&plain).is_none());
+        let none = [0u8, 4, 2, 0x08, 1];
+        assert_eq!(parse_h3_settings(&none), Some(H3Settings { read: true, connect_protocol: true, ..Default::default() }));
+        assert!(parse_h3_settings(&[2u8, 4, 0]).is_none(), "QPACK stream is not the control stream");
+        assert!(parse_h3_settings(&[0u8, 4, 9, 1]).is_none(), "incomplete frame waits for more bytes");
+    }
+    #[test]
     fn target_parsing() {
         let t = parse_target("https://Example.com:8443/a/b?x=1#f").unwrap();
         assert_eq!((t.scheme.as_str(), t.host.as_str(), t.port, t.path.as_str()), ("https", "example.com", 8443, "/a/b?x=1"));
@@ -606,7 +811,7 @@ mod tests {
     }
     #[test]
     fn json_shape() {
-        let r = Report { target: "https://x".into(), post_quantum: true, checks: vec![
+        let r = Report { target: "https://x".into(), post_quantum: true, protocols: None, checks: vec![
             ck("a", "A", Status::Pass, "d", ""), ck("b", "B", Status::Warn, "d", "f"), ck("c", "C", Status::Fail, "d", "f"), ck("d", "D", Status::Info, "d", ""), ck("e", "E", Status::Skip, "d", "")] };
         let j = r.json();
         let mut keys: Vec<&str> = j.as_object().unwrap().keys().map(|s| s.as_str()).collect(); keys.sort();
