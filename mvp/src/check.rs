@@ -660,12 +660,23 @@ mod tests {
         assert!(parse_target("https://a.com:99999/").is_err());
     }
     #[test]
+    fn score_and_p256_cap() {
+        let row = |role: &str, key: &str, p256: bool| ChainRow { role: role.into(), name: "n".into(), key: key.into(), sig: "s".into(), days: 90, p256_ca: p256, weak: false };
+        let checks = || vec![ck("tls-version", "v", Status::Pass, "", ""), ck("cert-expiry", "e", Status::Pass, "", ""), ck("cert-trust", "t", Status::Pass, "", "")];
+        let good = Report { target: "x".into(), post_quantum: true, checks: checks(), chain: vec![row("leaf", "RSA 2048", false), row("intermediate", "RSA 2048", false)] };
+        assert_eq!(good.score(), Some((90, 60, 30, "A")));
+        let p256 = Report { target: "x".into(), post_quantum: true, checks: checks(), chain: vec![row("leaf", "EC P-256", false), row("intermediate", "EC P-256", true)] };
+        assert_eq!(p256.score(), Some((60, 60, 0, "C")));
+        let classical = Report { target: "x".into(), post_quantum: false, checks: checks(), chain: vec![row("leaf", "RSA 2048", false)] };
+        assert_eq!(classical.score(), Some((45, 15, 30, "D")));
+    }
+    #[test]
     fn json_shape() {
         let r = Report { target: "https://x".into(), post_quantum: true, chain: vec![], checks: vec![
             ck("a", "A", Status::Pass, "d", ""), ck("b", "B", Status::Warn, "d", "f"), ck("c", "C", Status::Fail, "d", "f"), ck("d", "D", Status::Info, "d", ""), ck("e", "E", Status::Skip, "d", "")] };
         let j = r.json();
         let mut keys: Vec<&str> = j.as_object().unwrap().keys().map(|s| s.as_str()).collect(); keys.sort();
-        assert_eq!(keys, ["checks", "post_quantum", "summary", "target"]);
+        assert_eq!(keys, ["chain", "checks", "post_quantum", "score", "summary", "target"]);
         assert_eq!(j["summary"], json!({"pass": 1, "warn": 1, "fail": 1}));
         assert_eq!(j["post_quantum"], json!(true));
         let mut ck_keys: Vec<&str> = j["checks"][0].as_object().unwrap().keys().map(|s| s.as_str()).collect(); ck_keys.sort();
