@@ -1,0 +1,28 @@
+
+‹
+
+echo.protounicomm.demo" 
+
+SayRequest
+text (	Rtext"â
+SayReply
+text (	Rtext
+seq (Rseq!
+key_exchange (	RkeyExchange4
+forwarded_key_exchange (	RforwardedKeyExchange"Z
+RepeatRequest
+text (	Rtext
+count (Rcount
+interval_ms (R
+intervalMs"©
+CollectReply
+count (Rcount
+bytes (Rbytes
+first (	Rfirst!
+key_exchange (	RkeyExchange4
+forwarded_key_exchange (	RforwardedKeyExchange2Å
+Echo7
+Say.unicomm.demo.SayRequest.unicomm.demo.SayReply?
+Repeat.unicomm.demo.RepeatRequest.unicomm.demo.SayReply0A
+Collect.unicomm.demo.SayRequest.unicomm.demo.CollectReply(<
+Chat.unicomm.demo.SayRequest.unicomm.demo.SayReply(0bproto3

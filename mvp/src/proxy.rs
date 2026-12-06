@@ -12,7 +12,7 @@ use crate::*;
 use anyhow::{anyhow, bail, Context, Result};
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Version};
-use http_body_util::{combinators::BoxBody, BodyExt, Full};
+use http_body_util::{combinators::{BoxBody, UnsyncBoxBody}, BodyExt, Empty, Full};
 use hyper::{body::{Body, Incoming}, service::service_fn, upgrade::OnUpgrade};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::pki_types::ServerName;
@@ -49,17 +49,18 @@ pub struct ConnectOpts {
 
 /// Parsed --upstream / --to: scheme, host, port, path prefix.
 #[derive(Clone, Debug)]
-struct Target { tls: bool, host: String, port: u16, prefix: String }
+struct Target { tls: bool, host: String, port: u16, prefix: String, h2: bool }
 impl Target {
     fn parse(s: &str, tcp: bool) -> Result<Target> {
         let full = if s.contains("://") { s.to_string() } else { format!("http://{s}") };
         let uri: http::Uri = full.parse().with_context(|| format!("bad URL {s:?}"))?;
-        let tls = match uri.scheme_str() { Some("https") | Some("tls") => true, Some("http") | Some("tcp") => false, o => bail!("unsupported scheme {o:?} in {s:?}") };
+        let tls = match uri.scheme_str() { Some("https") | Some("tls") => true, Some("http") | Some("tcp") | Some("h2c") => false, o => bail!("unsupported scheme {o:?} in {s:?}") };
         let host = uri.host().ok_or_else(|| anyhow!("no host in {s:?}"))?.trim_matches(|c| c == '[' || c == ']').to_string();
         let port = match uri.port_u16() { Some(p) => p, None if tcp => bail!("{s:?}: tcp mode needs an explicit host:port"), None => if tls { 443 } else { 80 } };
         let prefix = uri.path().trim_end_matches('/').to_string();
         if tcp && !prefix.is_empty() { bail!("{s:?}: tcp mode takes host:port only"); }
-        Ok(Target { tls, host, port, prefix })
+        // h2c://host:port = plain HTTP/2 (prior knowledge) to the upstream for every request; gRPC requests use h2c on http:// too
+        Ok(Target { tls, host, port, prefix, h2: uri.scheme_str() == Some("h2c") })
     }
     fn addr(&self) -> String { if self.host.contains(':') { format!("[{}]:{}", self.host, self.port) } else { format!("{}:{}", self.host, self.port) } }
     fn authority(&self) -> String {
@@ -116,14 +117,61 @@ where S: AsyncRead + AsyncWrite + Unpin + Send + 'static, B: Body<Data = Bytes> 
     Ok(sender.send_request(req).await?)
 }
 
+type UpBody = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
+type UpSender = hyper::client::conn::http2::SendRequest<UpBody>;
+fn up_body<B>(b: B) -> UpBody where B: Body<Data = Bytes> + Send + 'static, B::Error: Into<Box<dyn std::error::Error + Send + Sync>> { b.map_err(|e| e.into()).boxed_unsync() }
+
+fn is_grpc(h: &HeaderMap) -> bool { h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/grpc")) }
+
+/// gRPC "trailers-only" failure: HTTP 200, grpc-status in the headers, no body (what a gRPC client expects from a dead upstream).
+fn grpc_error(code: i32, msg: &str) -> Resp {
+    Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE, "application/grpc").header("grpc-status", code.to_string())
+        .header("grpc-message", crate::grpc_server::pct_encode(msg)).header("x-unicomm-error", "UPSTREAM")
+        .body(Empty::<Bytes>::new().map_err(|n| match n {}).boxed()).unwrap()
+}
+
+/// One cached HTTP/2 connection to the upstream: gRPC calls multiplex over it instead of dialing per request.
+struct H2Pool { slot: tokio::sync::Mutex<Option<(UpSender, String)>> }
+impl H2Pool {
+    fn new() -> H2Pool { H2Pool { slot: tokio::sync::Mutex::new(None) } }
+    async fn get<F, Fut>(&self, fresh: bool, dial: &F) -> Result<(UpSender, String), DialError> where F: Fn() -> Fut, Fut: std::future::Future<Output = Result<(UpSender, String), DialError>> {
+        let mut g = self.slot.lock().await;
+        if !fresh { if let Some((s, k)) = g.as_ref() { if !s.is_closed() { return Ok((s.clone(), k.clone())); } } }
+        let v = dial().await?;
+        *g = Some(v.clone());
+        Ok(v)
+    }
+}
+
+/// Sends over the pooled h2 connection (one redial if the cached one is gone). Returns the response and the dial's info string.
+async fn send_h2<F, Fut>(pool: &H2Pool, dial: F, req: Request<UpBody>) -> Result<(Response<Incoming>, String), DialError>
+where F: Fn() -> Fut, Fut: std::future::Future<Output = Result<(UpSender, String), DialError>> {
+    let mut fresh = false;
+    loop {
+        let (mut s, info) = pool.get(fresh, &dial).await?;
+        match s.ready().await {
+            Ok(()) => return s.send_request(req).await.map(|r| (r, info)).map_err(|e| DialError { code: "UPSTREAM", msg: chain(&e) }),
+            Err(e) => { if fresh { return Err(DialError { code: "UPSTREAM", msg: chain(&e) }); } fresh = true; }
+        }
+    }
+}
+
+async fn h2_handshake<S>(io: S) -> Result<UpSender, DialError> where S: AsyncRead + AsyncWrite + Unpin + Send + 'static {
+    let (sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+        .initial_stream_window_size(1 << 20).initial_connection_window_size(4 << 20)
+        .handshake(TokioIo::new(io)).await.map_err(|e| DialError { code: "UPSTREAM", msg: format!("h2 handshake: {}", chain(&e)) })?;
+    tokio::spawn(async move { let _ = conn.await; });
+    Ok(sender)
+}
+
 fn rewrite_uri(prefix: &str, uri: &http::Uri) -> Result<http::Uri> {
     Ok(format!("{prefix}{}", uri.path_and_query().map(|p| p.as_str()).unwrap_or("/")).parse()?)
 }
 
 /// Turns the upstream answer into the downstream response; on 101 splices the two upgraded connections.
-fn finish(r: Result<Response<Incoming>>, on_client: Option<OnUpgrade>) -> Resp {
+fn finish(r: Result<Response<Incoming>>, on_client: Option<OnUpgrade>, grpc: bool) -> Resp {
     match r {
-        Err(e) => { bump("unicomm_proxy_errors_total{kind=\"upstream\"}".into()); error_resp(StatusCode::BAD_GATEWAY, "UPSTREAM", &format!("{e:#}")) }
+        Err(e) => { bump("unicomm_proxy_errors_total{kind=\"upstream\"}".into()); if grpc { grpc_error(14, &format!("upstream: {e:#}")) } else { error_resp(StatusCode::BAD_GATEWAY, "UPSTREAM", &format!("{e:#}")) } }
         Ok(mut resp) => {
             bump(format!("unicomm_proxy_responses_total{{class=\"{}xx\"}}", resp.status().as_u16() / 100));
             if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
@@ -147,7 +195,7 @@ fn finish(r: Result<Response<Incoming>>, on_client: Option<OnUpgrade>) -> Resp {
 #[derive(Clone)]
 struct Meta { peer: SocketAddr, group: String, proto: &'static str, subject: Option<String> }
 
-struct ServeCtx { target: Target, policy: Policy, metrics_path: Option<String> }
+struct ServeCtx { target: Target, policy: Policy, metrics_path: Option<String>, pool: H2Pool }
 
 fn cert_subject(certs: Option<&[rustls::pki_types::CertificateDer<'_>]>) -> Option<String> {
     let c = certs?.first()?;
@@ -188,14 +236,39 @@ where B: Body<Data = Bytes> + Send + 'static, B::Error: Into<Box<dyn std::error:
     set(&mut parts.headers, "x-unicomm-protocol", m.proto);
     if let Some(s) = &m.subject { set(&mut parts.headers, "x-unicomm-client-subject", s); }
     if let Some(h) = host { parts.headers.insert(header::HOST, h); }
-    parts.version = Version::HTTP_11;
     parts.uri = match rewrite_uri(&ctx.target.prefix, &parts.uri) { Ok(u) => u, Err(e) => return Ok(error_resp(StatusCode::BAD_REQUEST, "BAD_INPUT", &e.to_string())) };
+    let grpc = is_grpc(&parts.headers);
+    if ctx.target.h2 || grpc {
+        // HTTP/2 to the upstream (h2c prior knowledge): streaming body, trailers pass through, one multiplexed connection.
+        if grpc { parts.headers.insert(header::TE, HeaderValue::from_static("trailers")); }
+        let auth = parts.headers.remove(header::HOST).and_then(|h| h.to_str().ok().map(str::to_string)).unwrap_or_else(|| ctx.target.authority());
+        parts.version = Version::HTTP_2;
+        parts.uri = match format!("http://{auth}{}", parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/")).parse() { Ok(u) => u, Err(e) => return Ok(error_resp(StatusCode::BAD_REQUEST, "BAD_INPUT", &format!("{e}"))) };
+        let addr = ctx.target.addr();
+        let dial = || async {
+            let tcp = match tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(&addr)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => return Err(DialError { code: "CONNECT", msg: format!("cannot reach upstream {addr}: {e}") }),
+                Err(_) => return Err(DialError { code: "TIMEOUT", msg: "upstream connect timed out".into() }),
+            };
+            let _ = tcp.set_nodelay(true);
+            Ok((h2_handshake(tcp).await?, String::new()))
+        };
+        return Ok(match send_h2(&ctx.pool, dial, Request::from_parts(parts, up_body(body))).await {
+            Ok((r, _)) => finish(Ok(r), None, grpc),
+            Err(e) => {
+                bump(format!("unicomm_proxy_errors_total{{kind=\"upstream_h2_{}\"}}", e.code.to_ascii_lowercase()));
+                if grpc { grpc_error(14, &e.msg) } else { error_resp(if e.code == "TIMEOUT" { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY }, "UPSTREAM", &e.msg) }
+            }
+        });
+    }
+    parts.version = Version::HTTP_11;
     let up = match tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(ctx.target.addr())).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => { bump("unicomm_proxy_errors_total{kind=\"connect_upstream\"}".into()); return Ok(error_resp(StatusCode::BAD_GATEWAY, "UPSTREAM", &format!("cannot reach upstream {}: {e}", ctx.target.addr()))) }
         Err(_) => return Ok(error_resp(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM", "upstream connect timed out")),
     };
-    Ok(finish(exchange(up, Request::from_parts(parts, body)).await, on_client))
+    Ok(finish(exchange(up, Request::from_parts(parts, body)).await, on_client, false))
 }
 
 pub async fn serve(o: ServeOpts) -> Result<()> {
@@ -210,7 +283,7 @@ pub async fn serve(o: ServeOpts) -> Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(cfg));
     let l = TcpListener::bind(&o.listen).await.map_err(|e| anyhow!("bind {}: {e}", o.listen))?;
     let addr = l.local_addr()?;
-    let ctx = Arc::new(ServeCtx { target: target.clone(), policy: o.policy, metrics_path: o.metrics_path.clone() });
+    let ctx = Arc::new(ServeCtx { target: target.clone(), policy: o.policy, metrics_path: o.metrics_path.clone(), pool: H2Pool::new() });
     let ca = if o.cert.is_none() { Some(format!("{}/ca.pem", server::cert_dir())) } else { None };
     if o.http3 {
         let tls = server_config_mtls(kx, &[b"h3"], ck, o.client_ca.as_deref())?;
@@ -287,7 +360,7 @@ async fn accept_h3(ep: quinn::Endpoint, ctx: Arc<ServeCtx>, policy: Policy) {
 // =====================================================================================================
 // connect
 // =====================================================================================================
-struct ConnectCtx { target: Target, connector: TlsConnector, name: ServerName<'static>, policy: Policy }
+struct ConnectCtx { target: Target, connector: TlsConnector, h2_connector: TlsConnector, name: ServerName<'static>, policy: Policy, pool: H2Pool }
 
 struct DialError { code: &'static str, msg: String }
 
@@ -298,7 +371,9 @@ fn classify(policy: Policy, text: &str) -> &'static str {
     else { "TLS_HANDSHAKE" }
 }
 
-async fn dial_tls(ctx: &ConnectCtx) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, String), DialError> {
+async fn dial_tls(ctx: &ConnectCtx) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, String), DialError> { dial_tls_with(ctx, &ctx.connector).await }
+
+async fn dial_tls_with(ctx: &ConnectCtx, connector: &TlsConnector) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, String), DialError> {
     let to = ctx.target.addr();
     let tcp = match tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(&to)).await {
         Ok(Ok(s)) => s,
@@ -306,7 +381,7 @@ async fn dial_tls(ctx: &ConnectCtx) -> Result<(tokio_rustls::client::TlsStream<T
         Err(_) => return Err(DialError { code: "TIMEOUT", msg: format!("connect to {to} timed out") }),
     };
     let peer = tcp.peer_addr().ok();
-    let tls = match tokio::time::timeout(IO_TIMEOUT, ctx.connector.connect(ctx.name.clone(), tcp)).await {
+    let tls = match tokio::time::timeout(IO_TIMEOUT, connector.connect(ctx.name.clone(), tcp)).await {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => { let text = tls_err_text(&e); return Err(DialError { code: classify(ctx.policy, &text), msg: text }); }
         Err(_) => return Err(DialError { code: "TIMEOUT", msg: "TLS handshake timed out".into() }),
@@ -334,8 +409,31 @@ async fn handle_connect(mut req: Request<Incoming>, ctx: Arc<ConnectCtx>) -> Res
     strip_hop(&mut parts.headers, upgrade);
     strip_unicomm(&mut parts.headers);
     set(&mut parts.headers, "host", &ctx.target.authority());
-    parts.version = Version::HTTP_11;
     parts.uri = match rewrite_uri(&ctx.target.prefix, &parts.uri) { Ok(u) => u, Err(e) => return Ok(error_resp(StatusCode::BAD_REQUEST, "BAD_INPUT", &e.to_string())) };
+    if is_grpc(&parts.headers) {
+        // gRPC: h2 (ALPN) to the remote over the PQ policy, trailers and streaming preserved, one pooled connection.
+        parts.headers.insert(header::TE, HeaderValue::from_static("trailers"));
+        let auth = parts.headers.remove(header::HOST).and_then(|h| h.to_str().ok().map(str::to_string)).unwrap_or_else(|| ctx.target.authority());
+        parts.version = Version::HTTP_2;
+        parts.uri = match format!("https://{auth}{}", parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/")).parse() { Ok(u) => u, Err(e) => return Ok(error_resp(StatusCode::BAD_REQUEST, "BAD_INPUT", &format!("{e}"))) };
+        let cx = ctx.clone();
+        let dial = || { let cx = cx.clone(); async move {
+            let (tls, group) = dial_tls_with(&cx, &cx.h2_connector).await?;
+            if tls.get_ref().1.alpn_protocol() != Some(b"h2".as_slice()) { return Err(DialError { code: "UPSTREAM", msg: "remote did not negotiate h2 (gRPC needs HTTP/2)".into() }); }
+            Ok((h2_handshake(tls).await?, group))
+        } };
+        return Ok(match send_h2(&ctx.pool, dial, Request::from_parts(parts, up_body(body))).await {
+            Ok((r, group)) => {
+                let mut resp = finish(Ok(r), None, true);
+                set(resp.headers_mut(), "x-unicomm-key-exchange", &group);
+                set(resp.headers_mut(), "x-unicomm-pq", if is_pq(&group) { "true" } else { "false" });
+                set(resp.headers_mut(), "x-unicomm-policy", ctx.policy.name());
+                resp
+            }
+            Err(e) => { refuse(&ctx, &e); grpc_error(14, &e.msg) }
+        });
+    }
+    parts.version = Version::HTTP_11;
     let (tls, group) = match dial_tls(&ctx).await {
         Ok(x) => x,
         Err(e) => { refuse(&ctx, &e); return Ok(error_resp(StatusCode::BAD_GATEWAY, e.code, &e.msg)); }
@@ -345,7 +443,7 @@ async fn handle_connect(mut req: Request<Incoming>, ctx: Arc<ConnectCtx>) -> Res
         // TLS 1.3: a server that rejects our (missing) client certificate only says so after the handshake, on first read.
         Err(e) => { let t = chain(&*e); let code = if t.contains("CertificateRequired") || t.contains("alert") || t.contains("Alert") { "TLS_HANDSHAKE" } else { "UPSTREAM" };
             let de = DialError { code, msg: t }; refuse(&ctx, &de); return Ok(error_resp(StatusCode::BAD_GATEWAY, code, &de.msg)); }
-        Ok(r) => finish(Ok(r), on_client),
+        Ok(r) => finish(Ok(r), on_client, false),
     };
     set(resp.headers_mut(), "x-unicomm-key-exchange", &group);
     set(resp.headers_mut(), "x-unicomm-pq", if is_pq(&group) { "true" } else { "false" });
@@ -361,7 +459,8 @@ pub async fn connect(o: ConnectOpts) -> Result<()> {
     let alpn: &[&[u8]] = if o.tcp { &[] } else { &[b"http/1.1"] };
     let cfg = client_tls_auth(kx, o.cacert.as_deref(), o.cacert.is_none(), alpn, o.client.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))?;
     let name = ServerName::try_from(o.server_name.clone().unwrap_or_else(|| target.host.clone())).map_err(|e| anyhow!("bad server name: {e}"))?;
-    let ctx = Arc::new(ConnectCtx { target: target.clone(), connector: TlsConnector::from(cfg), name, policy: o.policy });
+    let h2_cfg = client_tls_auth(kx, o.cacert.as_deref(), o.cacert.is_none(), &[b"h2"], o.client.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))?;
+    let ctx = Arc::new(ConnectCtx { target: target.clone(), connector: TlsConnector::from(cfg), h2_connector: TlsConnector::from(h2_cfg), name, policy: o.policy, pool: H2Pool::new() });
     let l = TcpListener::bind(&o.listen).await.map_err(|e| anyhow!("bind {}: {e}", o.listen))?;
     let addr = l.local_addr()?;
     if !addr.ip().is_loopback() { eprintln!("[warn] {addr} is not loopback: anything that can reach this port can call the remote API with this client's identity"); }
@@ -380,7 +479,8 @@ pub async fn connect(o: ConnectOpts) -> Result<()> {
                 return;
             }
             let svc = service_fn(move |req| handle_connect(req, ctx.clone()));
-            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tcp), svc).with_upgrades().await;
+            // h1 plus h2c prior knowledge (a local gRPC client talks plain h2 to this listener)
+            let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(tcp), svc).await;
         });
     }
 }
