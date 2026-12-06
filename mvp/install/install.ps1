@@ -1,59 +1,59 @@
-# unicomm installer for Windows (PowerShell 5+).
-#   .\install.ps1                 install the unicomm CLI
-#   .\install.ps1 -Setup          install, create the local CA, trust it (UAC/confirmation), issue a localhost cert
+# unicomm installer for Windows (PowerShell 5+): one binary, "unicomm", on your PATH.
+#   .\install.ps1                 install the latest release (SHA256-verified) and add unicomm to your user PATH
+#   .\install.ps1 -Setup          ... then run `unicomm cert setup` (local CA, localhost cert, trust; UAC/confirmation)
+#   .\install.ps1 -Version 0.1.2  install a specific version
 #   .\install.ps1 -Uninstall [-Purge]
-# Prebuilt binaries: $env:UNICOMM_DOWNLOAD_BASE (expects unicomm-windows-<arch>.exe). Otherwise builds with cargo.
-param([switch]$Setup, [switch]$Uninstall, [switch]$Purge)
+# iwr https://github.com/muthuishere/unicomm/releases/latest/download/install.ps1 -OutFile install.ps1; .\install.ps1 -Setup
+# Source: GitHub Releases of muthuishere/unicomm (override: $env:UNICOMM_DOWNLOAD_BASE = url or folder with the zip + SHA256SUMS).
+# From a release archive (unicomm.exe next to this script) or a repo checkout (cargo) it installs without downloading.
+param([switch]$Setup, [switch]$Uninstall, [switch]$Purge, [string]$Version = $env:UNICOMM_VERSION)
 $ErrorActionPreference = "Stop"
+$Repo = "muthuishere/unicomm"
 $BinDir = if ($env:UNICOMM_BIN_DIR) { $env:UNICOMM_BIN_DIR } else { Join-Path $HOME ".unicomm\bin" }
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+$Exe = Join-Path $BinDir "unicomm.exe"
 
 if ($Uninstall) {
-  $u = Join-Path $BinDir "unicomm.exe"
-  if (Test-Path $u) { & $u trust uninstall }
-  Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $BinDir "unicomm.exe"), (Join-Path $BinDir "pqcurl.exe")
+  if (Test-Path $Exe) { & $Exe cert remove }
+  Remove-Item -Force -ErrorAction SilentlyContinue $Exe, (Join-Path $BinDir "unicomm_core.dll")
+  $p = [Environment]::GetEnvironmentVariable("Path", "User")
+  if ($p) { [Environment]::SetEnvironmentVariable("Path", (($p -split ";" | Where-Object { $_ -and $_ -ne $BinDir }) -join ";"), "User") }
   if ($Purge) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $HOME ".unicomm"); "removed ~/.unicomm" }
   "uninstalled"; exit 0
 }
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-# Release signatures (ML-DSA-87): verified with an ALREADY-INSTALLED unicomm against $env:UNICOMM_SIGN_PUBKEY
-# (base64 or a file). Bootstrap: on a first install there is no trusted verifier yet, so only sha256 is checked.
-$Verifier = $null
-if ($env:UNICOMM_DOWNLOAD_BASE) {
-  $old = (Get-Command unicomm -ErrorAction SilentlyContinue).Source
-  if (-not $old -and (Test-Path (Join-Path $BinDir "unicomm.exe"))) { $old = Join-Path $BinDir "unicomm.exe" }
-  if ($old) { $Verifier = Join-Path ([IO.Path]::GetTempPath()) "unicomm-verify-$PID.exe"; Copy-Item $old $Verifier -Force }
-}
-if ($env:UNICOMM_DOWNLOAD_BASE) {
-  foreach ($b in "unicomm","pqcurl") {
-    $url = "$($env:UNICOMM_DOWNLOAD_BASE)/$b-windows-$arch.exe"; $dst = Join-Path $BinDir "$b.exe"
-    "downloading $url"; Invoke-WebRequest -UseBasicParsing $url -OutFile $dst
-    try { $exp = (Invoke-WebRequest -UseBasicParsing "$url.sha256").Content.Split(" ")[0].Trim()
-          $act = (Get-FileHash -Algorithm SHA256 $dst).Hash.ToLower()
-          if ($exp.ToLower() -ne $act) { throw "checksum mismatch for $b" } } catch [System.Net.WebException] { }
-    $sig = "$dst.sig"
-    try { Invoke-WebRequest -UseBasicParsing "$url.sig" -OutFile $sig } catch [System.Net.WebException] { $sig = $null }
-    if ($sig) {
-      if ($Verifier -and $env:UNICOMM_SIGN_PUBKEY) {
-        & $Verifier sign verify $dst --sig $sig --pubkey $env:UNICOMM_SIGN_PUBKEY
-        if ($LASTEXITCODE -ne 0) { Remove-Item -Force $dst, $sig; throw "ML-DSA-87 signature check FAILED for $b: refusing to install" }
-      } else { Write-Warning "$b.sig found but not verified (first install has no trusted unicomm, or UNICOMM_SIGN_PUBKEY unset): sha256 only. Re-run with UNICOMM_SIGN_PUBKEY set to verify." }
-      Remove-Item -Force -ErrorAction SilentlyContinue $sig
-    }
+$Src = $null
+if (Test-Path (Join-Path $Here "unicomm.exe")) { $Src = $Here; "installing from this release archive" }
+elseif ($env:UNICOMM_DOWNLOAD_BASE -or -not (Test-Path (Join-Path $Here "..\Cargo.toml")) -or $Version) {
+  if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") { throw "no release build for $($env:PROCESSOR_ARCHITECTURE); build from source with cargo" }
+  if (-not $Version) { $Version = (Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest").tag_name }
+  $Version = $Version.TrimStart("v")
+  $Base = if ($env:UNICOMM_DOWNLOAD_BASE) { $env:UNICOMM_DOWNLOAD_BASE } else { "https://github.com/$Repo/releases/download/v$Version" }
+  $N = "unicomm-v$Version-windows-x64"; $T = Join-Path ([IO.Path]::GetTempPath()) "unicomm-install-$PID"
+  New-Item -ItemType Directory -Force -Path $T | Out-Null
+  foreach ($f in "$N.zip", "SHA256SUMS") {
+    if ($Base -match "^https?://") { "downloading $Base/$f"; Invoke-WebRequest -UseBasicParsing "$Base/$f" -OutFile (Join-Path $T $f) } else { Copy-Item (Join-Path $Base $f) $T }
   }
-  if ($Verifier) { Remove-Item -Force -ErrorAction SilentlyContinue $Verifier }
+  $line = Get-Content (Join-Path $T "SHA256SUMS") | Where-Object { ($_ -split "\s+")[1] -replace "^\*","" -eq "$N.zip" } | Select-Object -First 1
+  if (-not $line) { throw "$N.zip is not listed in SHA256SUMS" }
+  $want = ($line -split "\s+")[0].ToLower(); $got = (Get-FileHash -Algorithm SHA256 (Join-Path $T "$N.zip")).Hash.ToLower()
+  if ($want -ne $got) { throw "SHA256 mismatch for $N.zip: refusing to install" }
+  "sha256 ok"
+  Expand-Archive -Force (Join-Path $T "$N.zip") $T
+  $Src = Join-Path $T $N
 } else {
-  if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw "cargo not found: install Rust (https://rustup.rs) or set UNICOMM_DOWNLOAD_BASE" }
-  Push-Location (Join-Path $Here ".."); cargo build --release --bin unicomm --bin pqcurl; Pop-Location
-  Copy-Item (Join-Path $Here "..\target\release\unicomm.exe"), (Join-Path $Here "..\target\release\pqcurl.exe") $BinDir -Force
+  if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw "cargo not found: install Rust (https://rustup.rs) or use a release" }
+  Push-Location (Join-Path $Here ".."); cargo build --release --bin unicomm; Pop-Location
+  $Src = Join-Path $Here "..\target\release"
 }
-"installed: $BinDir\unicomm.exe, $BinDir\pqcurl.exe"
+if (Test-Path $Exe) { Move-Item -Force $Exe "$Exe.old" -ErrorAction SilentlyContinue }
+Copy-Item (Join-Path $Src "unicomm.exe") $Exe -Force
+foreach ($d in Get-ChildItem -ErrorAction SilentlyContinue (Join-Path $Src "unicomm_core.dll")) { Copy-Item $d.FullName $BinDir -Force }
+Remove-Item -Force -ErrorAction SilentlyContinue "$Exe.old"
+"installed: $Exe ($(& $Exe --version))"
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($userPath -notlike "*$BinDir*") { [Environment]::SetEnvironmentVariable("Path", "$userPath;$BinDir", "User"); "added $BinDir to your user PATH (open a new terminal)" }
+if (($userPath -split ";") -notcontains $BinDir) { [Environment]::SetEnvironmentVariable("Path", ($userPath.TrimEnd(";") + ";" + $BinDir), "User"); "added $BinDir to your user PATH (open a new terminal)" }
+$env:Path = "$env:Path;$BinDir"
 
-if ($Setup) {
-  $u = Join-Path $BinDir "unicomm.exe"
-  & $u ca init; & $u trust install; & $u cert issue localhost 127.0.0.1 ::1; & $u doctor
-}
+if ($Setup) { & $Exe cert setup; & $Exe doctor }

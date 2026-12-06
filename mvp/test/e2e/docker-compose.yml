@@ -1,0 +1,29 @@
+# e2e: build the Linux unicomm once, run server + proxy + backend as services, then a test container drives every subcommand.
+#   docker compose -f mvp/test/e2e/docker-compose.yml up --build --abort-on-container-exit --exit-code-from tests
+services:
+  init:
+    build: { context: ../../.., dockerfile: mvp/test/e2e/Dockerfile }
+    image: unicomm-e2e
+    command: sh -c "UNICOMM_HOME=/tmp/h unicomm cert setup --no-trust && UNICOMM_HOME=/tmp/h unicomm cert issue server proxy localhost --out /certs && ls /certs"
+    volumes: [certs:/certs]
+  server:
+    image: unicomm-e2e
+    command: unicomm server --demo --public --cert /certs/cert.pem --key /certs/key.pem
+    volumes: [certs:/certs]
+    working_dir: /tmp
+    depends_on: { init: { condition: service_completed_successfully } }
+  backend:
+    image: unicomm-e2e
+    command: python3 -m http.server 9000
+    depends_on: [server]
+  proxy:
+    image: unicomm-e2e
+    command: unicomm proxy http://backend:9000 --listen 0.0.0.0:9443 --policy pq-required --cert /certs/cert.pem --key /certs/key.pem
+    volumes: [certs:/certs]
+    depends_on: [backend]
+  tests:
+    image: unicomm-e2e
+    command: sh /e2e/run.sh
+    volumes: [certs:/certs, ./run.sh:/e2e/run.sh:ro]
+    depends_on: [server, proxy]
+volumes: { certs: {} }

@@ -743,7 +743,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
         None => Policy::DEFAULT,
     };
     let main_kx = main_policy.kx();
-    let demo = args.iter().any(|a| a == "--demo-insecure");
+    let demo = args.iter().any(|a| a == "--demo-insecure" || a == "--demo");
     let cnsa2 = flag("--profile").as_deref() == Some("cnsa2");
     if args.iter().any(|a| a == "--public") {
         let cert = match (flag("--cert"), flag("--key")) {
