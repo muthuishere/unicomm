@@ -443,11 +443,19 @@ TESTS=[
  {n:"plain HTTP",u:"http://"+HP+"/",want:"plain",plain:true,f:()=>j("http://"+HP+"/")},
  {n:"plain WS",u:"ws://"+HP+"/ws",want:"plain",plain:true,ws:true,f:()=>wsTest("ws://"+HP+"/ws")}];
 document.getElementById("tests").innerHTML=TESTS.map((t,i)=>"<tr><td>"+t.n+"</td><td><code>"+t.u+"</code></td><td id=r"+i+">"+pill("mut","not run")+"</td><td id=k"+i+"></td><td id=p"+i+"></td></tr>").join("");
-if(onHttps)document.getElementById("mixnote").innerHTML='Browsers never let an https page open plain http:// or ws:// (the "mixed content" rule), so those two rows need the page itself to be loaded over http. <button class="run" onclick="location.href=\'http://'+HP+'/#live-run\'">Run every row from the http page</button>';
+if(onHttps)document.getElementById("mixnote").innerHTML='Plain rows run in a small http:// helper window that opens and closes by itself (allow pop-ups if your browser asks). Why: browsers never let an https page open plain http:// or ws:// (the "mixed content" rule), so those two rows need the page itself to be loaded over http. <button class="run" onclick="location.href=\'http://'+HP+'/#live-run\'">Run every row from the http page</button>';
 document.getElementById("rtc-room").value="call-"+Math.random().toString(36).slice(2,7);}
-async function runAll(){for(let i=0;i<TESTS.length;i++){const t=TESTS[i],R=document.getElementById("r"+i),K=document.getElementById("k"+i),P=document.getElementById("p"+i);
- if(t.plain&&onHttps){R.innerHTML=pill("mut","needs the http page ↓");continue}R.innerHTML=pill("mut","running…");
- let d;try{d=await t.f()}catch(e){d={err:"connection failed"}}
+// Browsers forbid an https page from opening http:// or ws:// (mixed content). So from the https page we open a tiny
+// http:// helper window (same click), it runs only the plain rows and posts the results back, then closes itself.
+const PLAIN_ORIGIN=()=>"http://"+location.hostname+pp(SITE.http_port);let probeWin=null;const probeWait={};
+addEventListener("message",e=>{if(e.origin!==PLAIN_ORIGIN()||!e.data||e.data.unicommProbe===undefined)return;const f=probeWait[e.data.unicommProbe];if(f){delete probeWait[e.data.unicommProbe];f(e.data.d)}});
+function viaHelper(i){return new Promise(res=>{probeWait[i]=res;setTimeout(()=>{if(probeWait[i]){delete probeWait[i];res({err:"helper window blocked: allow pop-ups for this site"})}},9000)})}
+async function runProbe(){const out=[];for(let i=0;i<TESTS.length;i++){if(!TESTS[i].plain)continue;let d;try{d=await TESTS[i].f()}catch(e){d={err:"connection failed"}}
+ if(window.opener)window.opener.postMessage({unicommProbe:i,d},"*")}document.body.innerHTML='<p style="font:14px system-ui;padding:20px">Plain HTTP and WS tests sent back. You can close this window.</p>';setTimeout(()=>window.close(),400)}
+async function runAll(){if(onHttps&&TESTS.some(t=>t.plain)){try{probeWin=window.open(PLAIN_ORIGIN()+"/#probe","unicomm-probe","width=420,height=160,left=40,top=40")}catch(e){probeWin=null}}
+ for(let i=0;i<TESTS.length;i++){const t=TESTS[i],R=document.getElementById("r"+i),K=document.getElementById("k"+i),P=document.getElementById("p"+i);
+ R.innerHTML=pill("mut",t.plain&&onHttps?"running via http helper…":"running…");
+ let d;if(t.plain&&onHttps){d=await viaHelper(i)}else{try{d=await t.f()}catch(e){d={err:"connection failed"}}}
  if(d.err){R.innerHTML=t.want==="fail"?pill("ok","refused, as expected"):pill("bad",d.err);continue}
  const kx=d.key_exchange||d.kx||"none",pq=d.post_quantum??d.pq;K.innerHTML="<code>"+kx+"</code>";P.textContent=d.protocol||(t.ws?(t.plain?"WebSocket":"WebSocket over TLS"):"");
  let c,txt;if(t.want==="plain"){c="warn";txt="works, not encrypted"}else if(t.want==="classical"){c=pq?"warn":"ok";txt=pq?"PQ (unexpected)":"classical, as configured"}else if(t.want==="fail"){c="warn";txt="connected"}else if(t.want==="h3"){const h3=/3/.test(d.protocol||"");c=h3&&pq?"ok":pq?"warn":"bad";txt=h3?(pq?"HTTP/3 + post-quantum":"HTTP/3, classical"):"still on TCP (UDP blocked?)"}else{c=pq?"ok":"bad";txt=pq?"post-quantum":"classical"}
@@ -639,7 +647,7 @@ function initTools(){document.querySelectorAll("[data-chips]").forEach(el=>{el.i
  $("ck-go").onclick=ckRun;$("rq-go").onclick=rqRun;$("cp-go").onclick=cpRun;$("cb-go").onclick=cbRun;
  ["ck-url","cp-url","cb-url","rq-url"].forEach(id=>$(id).addEventListener("keydown",e=>{if(e.key==="Enter")$(id.slice(0,2)+"-go").click()}));
  document.querySelectorAll("[data-share]").forEach(b=>b.addEventListener("click",()=>{const k=SH[b.dataset.share],g=TOOLS[k].get(),q=new URLSearchParams();for(const a in g)if(g[a])q.set(a,g[a]);cp(location.origin+location.pathname+"#"+k+"?"+q.toString()).then(()=>{const t=b.textContent;b.textContent="Link copied";setTimeout(()=>{b.textContent=t},1400)})}))}
-function route(){const h=location.hash.slice(1),qi=h.indexOf("?");let key=(qi<0?h:h.slice(0,qi))||"overview";const params=new URLSearchParams(qi<0?"":h.slice(qi+1));let live=false;
+function route(){const h=location.hash.slice(1),qi=h.indexOf("?");let key=(qi<0?h:h.slice(0,qi))||"overview";const params=new URLSearchParams(qi<0?"":h.slice(qi+1));if(key==="probe"){setTimeout(runProbe,250);return}let live=false;
  if(key==="live-run"){key="live";live=true}
  const A={check:"tools/check",request:"tools/request",compare:"tools/compare",cbom:"tools/cbom","tools/browser":"live"};if(A[key])key=A[key];
  let navKey=key,sid=key==="get"?"overview":key.replace("/","-");let el=document.getElementById(sid);if(!el||el.tagName!=="SECTION"){key=navKey="overview";sid="overview"}
