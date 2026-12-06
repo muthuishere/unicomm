@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const ABI_VERSION: i32 = 2;
-pub const LIB_VERSION: &str = "0.3.0";
+pub const LIB_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -48,7 +48,7 @@ pub extern "C" fn uni_string_free(p: *mut c_char) {
     if !p.is_null() { unsafe { drop(CString::from_raw(p)); } }
 }
 
-/// JSON describing this library: {"abi":2,"version":"0.3.0","policies":[...],"default_policy":"hybrid","key_exchange":{...}}.
+/// JSON describing this library: {"abi":2,"version":"0.1.1","policies":[...],"default_policy":"hybrid","key_exchange":{...}}.
 /// Free with uni_string_free.
 #[unsafe(no_mangle)]
 pub extern "C" fn uni_version_json() -> *mut c_char {

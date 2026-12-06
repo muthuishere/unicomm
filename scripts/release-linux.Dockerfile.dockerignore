@@ -1,0 +1,6 @@
+**/target
+**/certs
+**/node_modules
+**/.venv
+.git
+dist
