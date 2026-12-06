@@ -21,6 +21,14 @@ use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpListener, time::Sleep};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+mod admin;
+mod config;
+mod fake;
+mod http_backend;
+mod record;
+mod sim;
+pub use sim::{serve as serve_sim, Engine, SimOpts, SimServer};
+
 pub const ECHO_DESC: &[u8] = include_bytes!("../schema/echo.desc");
 pub const HEALTH_DESC: &[u8] = include_bytes!("../schema/health.desc");
 pub const REFLECTION_DESC: &[u8] = include_bytes!("../schema/reflection.desc");
@@ -790,6 +798,20 @@ const USAGE: &str = "unicomm grpc serve: gRPC server over post-quantum TLS (ALPN
   --mock-file FILE       the same JSON from a file (repeatable)
   --backend TARGET       forward every other call to a gRPC server: host:port or h2c://host:port (plain h2), https://host:port (TLS)
   --backend-ca FILE      CA for an https:// backend
+  --config FILE          unicomm-grpc.json (desc, listen, policy, defaults, methods, backend, record); hot-reloaded on change
+  --no-watch             do not hot-reload --config (reload is on by default; --watch is accepted)
+  --seed N               deterministic generated data
+  --latency MS --jitter MS --error-rate F   defaults for every method
+  --stream-count N --stream-interval MS     generated server-stream length / spacing
+  --no-generate          unconfigured methods answer UNIMPLEMENTED instead of generated data
+  --chaos [--chaos-rate F]   random UNAVAILABLE / DEADLINE_EXCEEDED / dropped streams (default 20% of calls)
+  --http-backend URL     answer methods by calling this REST API (google.api.http annotations, --map, or POST /pkg.Svc/Method)
+  --http-ca FILE         CA for an https:// --http-backend
+  --map 'pkg.Svc/Method=GET /users/{id}'   explicit REST mapping (repeatable)
+  --forward-header NAME  copy this gRPC metadata key to the HTTP call (repeatable)
+  --record DIR           store every call forwarded to a backend as JSON, plus DIR/unicomm-grpc.json to edit
+  --replay DIR           serve recorded calls (same method + request); others fall back
+  --admin ADDR           read-only JSON admin: /health /methods /calls /config /connections, POST /reset (plain on loopback, else TLS; --admin-tls forces TLS)
   --no-log               do not print one JSON line per call
   --listen ADDR          default 127.0.0.1:50051
   --policy NAME          hybrid (default), pq-required, cnsa2, classical
@@ -807,6 +829,8 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     let (mut max_msg, mut max_streams, mut max_conn) = (16usize << 20, 128u32, 0u64);
     let (mut cert, mut key) = (None, None);
     let (mut echo, mut descs, mut mocks, mut backend, mut backend_ca, mut log) = (false, Vec::<String>::new(), serde_json::Map::new(), None::<String>, None::<String>, true);
+    let mut sim = SimOpts::default();
+    let (mut listen_set, mut policy_set) = (false, false);
     let mut add_mock = |text: &str| -> Result<()> { match serde_json::from_str::<serde_json::Value>(text)? { serde_json::Value::Object(m) => { mocks.extend(m); Ok(()) } _ => bail!("mock JSON must be an object") } };
     let mut it = args.into_iter().peekable();
     if matches!(it.peek().map(String::as_str), Some("serve")) { it.next(); }
@@ -815,8 +839,28 @@ pub async fn run(args: Vec<String>) -> Result<()> {
         let mut val = |name: &str| -> Result<String> { inline.clone().or_else(|| it.next()).ok_or_else(|| anyhow!("{name} needs a value")) };
         match k.as_str() {
             "-h" | "--help" => { println!("{USAGE}"); return Ok(()); }
-            "--listen" => o.listen = val("--listen")?,
-            "--policy" => { let p = val("--policy")?; o.policy = Policy::parse(&p).ok_or_else(|| anyhow!("unknown --policy {p:?}: hybrid, pq-required, cnsa2, classical"))?; }
+            "--listen" => { o.listen = val("--listen")?; listen_set = true; }
+            "--policy" => { let p = val("--policy")?; o.policy = Policy::parse(&p).ok_or_else(|| anyhow!("unknown --policy {p:?}: hybrid, pq-required, cnsa2, classical"))?; policy_set = true; }
+            "--config" => sim.config_path = Some(val("--config")?),
+            "--watch" => sim.no_watch = false,
+            "--no-watch" => sim.no_watch = true,
+            "--seed" => sim.seed = Some(val("--seed")?.parse()?),
+            "--latency" => sim.latency_ms = Some(val("--latency")?.parse()?),
+            "--jitter" => sim.jitter_ms = Some(val("--jitter")?.parse()?),
+            "--error-rate" => sim.error_rate = Some(val("--error-rate")?.parse()?),
+            "--stream-count" => sim.stream_count = Some(val("--stream-count")?.parse()?),
+            "--stream-interval" => sim.stream_interval_ms = Some(val("--stream-interval")?.parse()?),
+            "--no-generate" => sim.generate = Some(false),
+            "--chaos" => { if sim.chaos.is_none() { sim.chaos = Some(0.2); } }
+            "--chaos-rate" => sim.chaos = Some(val("--chaos-rate")?.parse()?),
+            "--http-backend" => sim.http_backend = Some(val("--http-backend")?),
+            "--http-ca" => sim.http_ca = Some(val("--http-ca")?),
+            "--map" => sim.maps.push(val("--map")?),
+            "--forward-header" => sim.forward_headers.push(val("--forward-header")?.to_ascii_lowercase()),
+            "--record" => sim.record = Some(val("--record")?),
+            "--replay" => sim.replay = Some(val("--replay")?),
+            "--admin" => sim.admin = Some(val("--admin")?),
+            "--admin-tls" => sim.admin_tls = true,
             "--cert" => cert = Some(val("--cert")?),
             "--key" => key = Some(val("--key")?),
             "--cert-dir" => o.cert_dir = Some(val("--cert-dir")?),
@@ -839,11 +883,32 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     }
     o.cert = match (cert, key) { (Some(c), Some(k)) => Some((c, k)), (None, None) => None, _ => bail!("--cert and --key go together") };
     if o.cert_dir.is_none() { o.cert_dir = Some("certs".into()); }
-    if !echo && descs.is_empty() && backend.is_none() { echo = true; }
-    if !mocks.is_empty() && descs.is_empty() { bail!("--mock needs --desc"); }
+    let use_sim = sim.config_path.is_some() || !descs.is_empty();
+    if !use_sim && (sim.http_backend.is_some() || !sim.maps.is_empty() || sim.record.is_some() || sim.replay.is_some() || sim.admin.is_some()) { bail!("--http-backend, --map, --record, --replay and --admin need --desc or --config"); }
+    if !echo && !use_sim && backend.is_none() { echo = true; }
+    if !mocks.is_empty() && !use_sim { bail!("--mock needs --desc"); }
     let mut b = GrpcServer::builder().with_health().max_message_size(max_msg).max_concurrent_streams(max_streams).max_connection_bytes(max_conn).log_calls(log);
     if echo { b = b.with_builtin(); }
-    for d in &descs { b = b.mock_services(std::fs::read(d).map_err(|e| anyhow!("{d}: {e}"))?, &mocks)?; }
+    if use_sim {
+        let (cfg, _) = sim::effective(&sim)?;
+        if !listen_set { if let Some(l) = &cfg.listen { o.listen = l.clone(); } }
+        if !policy_set { if let Some(p) = cfg.policy.as_deref() { o.policy = Policy::parse(p).ok_or_else(|| anyhow!("config policy {p:?} is not hybrid, pq-required, cnsa2 or classical"))?; } }
+        for d in &descs { sim.descs.push(std::fs::read(d).map_err(|e| anyhow!("{d}: {e}"))?); }
+        sim.desc_paths = descs.clone();
+        sim.mocks = mocks;
+        sim.grpc_backend = backend.clone();
+        sim.backend_ca = backend_ca.clone();
+        sim.policy = Some(o.policy);
+        let ss = sim::serve(b, sim, o.clone()).await?;
+        let services = ss.engine.services_all();
+        event(serde_json::json!({"ts": now_ms(), "event": "ready", "service": "unicomm-grpc-server", "listen": ss.addr.to_string(), "port": ss.addr.port(),
+            "policy": o.policy.name(), "tls": o.tls, "backend": backend, "mocked_descriptors": descs, "mtls": o.client_ca.is_some(), "services": services, "max_message_size": max_msg, "ca": ss.ca,
+            "admin": ss.admin_addr.map(|a| a.to_string()), "summary": ss.engine.summary(), "methods": ss.engine.modes().into_iter().map(|(m, k)| serde_json::json!({"method": m, "mode": k})).collect::<Vec<_>>()}));
+        shutdown_signal().await;
+        event(serde_json::json!({"ts": now_ms(), "event": "shutdown", "grace_secs": o.grace.as_secs()}));
+        ss.stop().await;
+        return Ok(());
+    }
     if let Some(t) = &backend { b = b.backend(&Backend::new(t, o.policy, backend_ca.as_deref())?); }
     let server = b.build()?;
     let services = server.services();
