@@ -2,7 +2,7 @@
 
 Media/RTC (WebRTC, DTLS-SRTP, SFrame/MLS) is a separate project and out of scope here.
 
-Proposed, not implemented. The classes are from ADR-0002.
+Status: the MVP builds the surfaces marked built below (macOS loopback only); everything else is proposed. The classes are from ADR-0002. Protocol and codec coverage: ADR-0023.
 
 ## 1. Threat model
 | Threat | Time | Hits | Answer |
@@ -17,14 +17,19 @@ Rule: key exchange is urgent. Authentication only has to be PQ before Q-day, but
 | Surface | Product | Class | PQ mechanism | Status / gap |
 |---|---|---|---|---|
 | HTTPS h1/h2, WSS | both | A, PQ now | TLS 1.3 X25519MLKEM768 (rustls + aws-lc-rs) | MVP default |
-| HTTP/3, raw `quic://`, WebTransport | both | A | same group inside the QUIC handshake (quinn → rustls) | ClientHello spans 2 Initial packets; test |
-| gRPC TLS | UniComm | A | TLS 1.3 hybrid | — |
-| OTLP / Prometheus TLS export | both | A | TLS 1.3 hybrid | — |
+| HTTP/3 | both | A | same group inside the QUIC handshake (quinn → rustls) | **built + tested** (`tests/downgrade.rs` `downgrade_suite`; flaky if stale servers hold :8444/:8446) |
+| raw `quic://` | UniComm | A | same group, ALPN `unicomm/1` | **built + tested** (`tests/quicraw.rs`: `negotiates_x25519mlkem768`, `pq_required_refuses_classical_listener`); cnsa2 unsupported over QUIC |
+| WebTransport | UniComm | A | same group, ALPN `h3`, wtransport on the same quinn/rustls | **built + tested, UniComm to UniComm only** (`webtransport_session_echo`, `webtransport_pq_required_refuses_classical_listener`); browser and Go interop **not tested** |
+| gRPC TLS (h2) | UniComm | A | TLS 1.3 hybrid | **built + tested** (`tests/grpc_client.rs` `tls_hybrid_negotiates_x25519mlkem768`, `pq_required_refuses_classical_server_hybrid_falls_back`; `tests/grpc_server.rs` `unary_with_trailers_and_pq_key_exchange`) |
+| `tls://` raw TLS (`unicomm net`) | UniComm | A | TLS 1.3 hybrid | **built + tested** (`tests/transport.rs` `tls_echo_negotiates_x25519mlkem768`, `pq_required_refuses_classical_only_listener`) |
+| Prometheus TLS export | both | A | `/metrics` is served on the server's own TLS listeners | **built, not tested** as its own case |
+| OTLP export | both | A | would be TLS 1.3 hybrid | **not built** (no exporter in the code) |
 | Public WebPKI certs (ACME) | both | **B, ecosystem** | ECDSA P-384 (never P-256 for new issuance, ADR-0015); MTC when the CA and browsers support it | LE MTC: staging late 2026, prod 2027 |
 | Local / private CA, internal mTLS | both | D, ours | ML-DSA-65 chain offered to native clients that advertise it; ECDSA chain for browsers | selected per handshake from `signature_algorithms` |
 | Container: LB → app | both | A | **mandatory mTLS**, hybrid PQ, `pq-required` recommended (ADR-0010, ADR-0020) | no plaintext hop |
 | SSH tunnel connector | UniComm | B | require mlkem768x25519-sha256 (OpenSSH ≥10 default) | validate the Rust SSH crate |
-| Raw TCP/UDP, IPC (pipes, UDS, stdio) | UniComm | n/a | no crypto. Same-host IPC is protected by OS ACLs; for remote links use `https`/`quic` | never presented as secure |
+| Raw TCP/UDP, IPC (pipes, UDS, stdio) | UniComm | n/a | no crypto. Same-host IPC is protected by OS ACLs; for remote links use `tls://`, `https`/`quic` | **built + tested** for tcp, udp, unix, stdio (`tests/transport.rs`); `npipe` built for Windows, **untested**; each use prints "plaintext transport: not post-quantum, not encrypted" and `pq-required`/`cnsa2` refuse it |
+| Codec layer (envelope, protobuf, flatbuffers, json, msgpack, cbor, raw) | UniComm | n/a | no crypto; payload format only, carried inside the TLS legs above | **built + tested** (`tests/codec.rs`, golden vectors); ADR-0023 |
 | Room / API tokens (JWT) | both | C/D | HMAC (HS256/512) when the verifier holds the secret; **ML-DSA-44/65 (RFC 9964)** or a hybrid Ed25519+ML-DSA for third-party verification | header only; mind the 4 KB cookie limit |
 | ACME account keys | both | B | ECDSA (no PQ ACME yet) | low risk |
 | Release artifacts (.so/.dll/.dylib, wheels, npm, crates) | both | D | dual signature: classical (Sigstore) + **ML-DSA-87 or SLH-DSA** detached | Go `embed` loader checks a pinned SHA-384 |
@@ -38,13 +43,19 @@ Classes: **A** = PQ now through vetted libraries · **B** = bound by a peer or t
 flowchart TB
   APP[App code / SDKs] --> POL[uni-tls: TLS policy hybrid default / pq-required / cnsa2 / classical]
   POL --> RUSTLS[rustls 0.23 + aws-lc-rs provider\nX25519MLKEM768, opt FIPS]
-  RUSTLS --> TCP[HTTPS / WSS / gRPC]
-  RUSTLS --> QUIC[quinn: HTTP/3, QUIC, WebTransport]
+  RUSTLS --> TCP[HTTPS / WSS / gRPC h2 / tls:// raw]
+  RUSTLS --> QUIC[quinn: HTTP/3, raw quic://, WebTransport]
+  APP --> CODEC[codec layer: UniComm.Wire.Message envelope,\nprotobuf, flatbuffers, json, msgpack, cbor, raw]
+  CODEC --> TCP
+  CODEC --> QUIC
+  APP --> PLAIN[tcp / udp / unix / npipe / stdio: no crypto, always labelled plaintext]
   POL --> DTLS[DTLS backend for WebRTC\n(dimpl: needs ML-KEM)]
   APP --> UC[uni-crypto: tokens RFC 9964, HPKE hybrid envelope, HMAC URLs]
   UC --> PURE[libcrux / RustCrypto ml-kem, ml-dsa\n(also wasm32)]
   POL --> OBS[metrics: negotiated group, pq ratio]
 ```
+
+Raw transports (`unicomm net`) sit beside the TLS legs, not under the policy: only `tls://` is encrypted. The codec layer is above the transport and does not change what is on the wire at the TLS level.
 
 ## 4. Handshake flows
 - **Browser → UniComm HTTPS:** ClientHello carries an X25519MLKEM768 key share (1,184 B) plus an X25519 share. The server picks the hybrid and returns a ciphertext (1,088 B) with its ECDSA cert. An old client offering only X25519 gets X25519 under `hybrid` (reported as not post-quantum) and is rejected with `PQ_REQUIRED` under `pq-required` / `cnsa2` (ADR-0020). TLS 1.3 transcript binding prevents a downgrade.
