@@ -46,6 +46,7 @@ flatbuffers = "25"
 rmp-serde = "1"
 ciborium = "0.2"
 serde = { version = "1", features = ["derive"] }
+wtransport = { version = "0.7.2", default-features = false, features = ["quinn", "dangerous-configuration"] }
 
 [[bin]]
 name = "unicomm-relay"
