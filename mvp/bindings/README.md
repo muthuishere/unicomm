@@ -57,6 +57,25 @@ Client defaults: policy `hybrid`, the OS trust store (plus `caPath` if given), H
 Every error carries `code`, a human `message`, and a `hint` that says how to fix it. HTTP 4xx/5xx are **not** errors: they are
 Responses with that status.
 
+## Post-quantum primitives (ML-KEM, ML-DSA, AES-256-GCM, sealed box)
+
+Beyond TLS, every binding wraps the additive C function `uni_pqc_json` (ABI stays 2; an older core without it gives a `LIBRARY` error).
+Same operations everywhere; binary values are native byte arrays. Full description, formats and standards mapping: `../../docs/pqc.md`.
+Prototype, not audited.
+
+| operation | Go (`unicomm`) | Python (`unicomm.pqc`) | TypeScript (`pqc.ts`) | C# (`Pqc`) | Java (`Pqc`) |
+|---|---|---|---|---|---|
+| key pair | `KeyGen(alg)` | `keygen(alg)` | `keygen(alg)` | `KeyGen(alg)` | `keyGen(alg)` |
+| KEM | `KEMEncapsulate` / `KEMDecapsulate` | `kem_encapsulate` / `kem_decapsulate` | `kemEncapsulate` / `kemDecapsulate` | `KemEncapsulate` / `KemDecapsulate` | `kemEncapsulate` / `kemDecapsulate` |
+| signatures | `Sign` / `Verify` | `sign` / `verify` | `sign` / `verify` | `Sign` / `Verify` | `sign` / `verify` |
+| AES-256-GCM | `NewAESKey`, `AESSeal` / `AESOpen` | `new_aes_key`, `aes_seal` / `aes_open` | `newAesKey`, `aesSeal` / `aesOpen` | `NewAesKey`, `AesSeal` / `AesOpen` | `newAesKey`, `aesSeal` / `aesOpen` |
+| sealed box | `BoxEncrypt` / `BoxDecrypt` | `box_encrypt` / `box_decrypt` | `boxEncrypt` / `boxDecrypt` | `BoxEncrypt` / `BoxDecrypt` | `boxEncrypt` / `boxDecrypt` |
+| error | `*unicomm.Error` (`BadKey`, `AuthFailed`, ...) | `PqcError` | `PqcError` | `PqcException` | `Pqc.PqcException` |
+| smoke test | `go test ./unicomm` | `python3 test_pqc.py` | `node pqc_test.ts` | `dotnet run --project PqcTest` | `java --enable-native-access=ALL-UNNAMED PqcTest.java` |
+
+Algorithm names: `ml-kem-768`, `ml-kem-1024`, `ml-kem-1024+x25519` (sealed box), `ml-dsa-65`, `ml-dsa-87`. Error codes: `BAD_INPUT`, `BAD_KEY`, `AUTH_FAILED`, `CRYPTO`.
+`verify` returns false for a bad signature and raises `BAD_KEY` only for a malformed key.
+
 ## Loading the native library
 
 Every binding looks in the same order: `$UNICOMM_LIB` (full path), then next to the package/executable, then the nearest

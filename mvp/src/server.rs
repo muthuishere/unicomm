@@ -13,14 +13,313 @@ use crate::*;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use std::{net::SocketAddr, sync::Arc};
 use tokio::net::TcpListener;
+use crate::{check as unicomm_check, webtools as unicomm_web};
 use tokio_rustls::TlsAcceptor;
 
 static CERT_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+// ---- public mode (--public): listen on all interfaces, serve a real certificate (--cert/--key) on every non-cnsa2
+// listener, serve the browser dashboard (site.html) on "/" for Accept: text/html, no HSTS, and no /ui or /api routes
+// (those dial local ports). Off by default: every default listener stays on loopback.
+#[derive(Clone, Default)]
+struct PublicCfg { cert: Option<(String, String)>, domains: Vec<String> }
+static PUBLIC: std::sync::OnceLock<PublicCfg> = std::sync::OnceLock::new();
+fn public() -> bool { PUBLIC.get().is_some() }
+/// Listen addresses: loopback (v4 + v6) by default; one dual-stack [::] socket in public mode.
+fn bind_addrs(port: u16) -> Vec<SocketAddr> {
+    if public() { vec![SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port))] }
+    else { vec![SocketAddr::from(([127, 0, 0, 1], port)), SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))] }
+}
+fn wants_html(h: &axum::http::HeaderMap) -> bool {
+    public() && h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).map_or(false, |a| a.contains("text/html"))
+}
+const SITE_HTML: &str = include_str!("site.html");
+static MEDIA_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+const MAX_XFER: u64 = 100 * 1024 * 1024; // cap for /download and /upload
+
+// ---- streaming and media routes (every listener, every protocol incl. HTTP/3) ----
+fn conn_json(c: &ConnInfo) -> serde_json::Value {
+    serde_json::json!({"protocol": c.proto, "key_exchange": c.group, "cipher": c.cipher, "policy": c.profile, "post_quantum": c.pq})
+}
+fn stream_headers(ct: &str) -> [(header::HeaderName, String); 4] {
+    [(header::CONTENT_TYPE, ct.to_string()), (header::CACHE_CONTROL, "no-store".into()),
+     (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".into()), (header::HeaderName::from_static("x-accel-buffering"), "no".into())]
+}
+/// Server-Sent Events: 20 events, one per second, each naming the transport and key exchange it travels on.
+async fn sse(Extension(c): Extension<ConnInfo>) -> impl IntoResponse {
+    let info = conn_json(&c);
+    let s = futures_util::stream::unfold(0u32, move |n| { let info = info.clone(); async move {
+        if n >= 20 { return None; }
+        if n > 0 { tokio::time::sleep(std::time::Duration::from_secs(1)).await; }
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let mut v = info; v["n"] = n.into(); v["ts"] = ts.into();
+        Some((Ok::<_, std::convert::Infallible>(Bytes::from(format!("id: {n}
+event: tick
+data: {v}
+
+"))), n + 1))
+    }});
+    (stream_headers("text/event-stream"), axum::body::Body::from_stream(s))
+}
+/// Chunked / streamed NDJSON: 10 lines, 300 ms apart.
+async fn chunked(Extension(c): Extension<ConnInfo>) -> impl IntoResponse {
+    let info = conn_json(&c);
+    let s = futures_util::stream::unfold(0u32, move |n| { let info = info.clone(); async move {
+        if n >= 10 { return None; }
+        if n > 0 { tokio::time::sleep(std::time::Duration::from_millis(300)).await; }
+        let mut v = info; v["chunk"] = n.into();
+        Some((Ok::<_, std::convert::Infallible>(Bytes::from(format!("{v}
+"))), n + 1))
+    }});
+    (stream_headers("application/x-ndjson"), axum::body::Body::from_stream(s))
+}
+static ZEROS: [u8; 65536] = [0; 65536];
+async fn download(axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> impl IntoResponse {
+    let total = q.get("bytes").and_then(|b| b.parse::<u64>().ok()).unwrap_or(10 * 1024 * 1024).min(MAX_XFER);
+    let s = futures_util::stream::unfold(total, |left| async move {
+        if left == 0 { return None; }
+        let n = left.min(ZEROS.len() as u64);
+        Some((Ok::<_, std::convert::Infallible>(Bytes::from_static(&ZEROS[..n as usize])), left - n))
+    });
+    let mut h = stream_headers("application/octet-stream").to_vec();
+    h.push((header::CONTENT_LENGTH, total.to_string()));
+    (axum::http::HeaderMap::from_iter(h.into_iter().map(|(k, v)| (k, HeaderValue::from_str(&v).unwrap()))), axum::body::Body::from_stream(s))
+}
+async fn upload(Extension(c): Extension<ConnInfo>, body: axum::body::Body) -> impl IntoResponse {
+    use futures_util::StreamExt;
+    let t = std::time::Instant::now();
+    let (mut n, mut s) = (0u64, body.into_data_stream());
+    while let Some(Ok(chunk)) = s.next().await { n += chunk.len() as u64; if n > MAX_XFER { break; } }
+    let mut v = conn_json(&c); v["bytes"] = n.into(); v["ms"] = (t.elapsed().as_millis() as u64).into();
+    (stream_headers("application/json"), v.to_string())
+}
+/// Media files from --media-dir with HTTP Range (video seek, progressive download, HLS segments).
+async fn media(axum::extract::Path(name): axum::extract::Path<String>, h: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let ok_name = !name.starts_with('.') && name.chars().all(|ch| ch.is_ascii_alphanumeric() || "._-".contains(ch));
+    let Some(dir) = MEDIA_DIR.get().filter(|_| ok_name) else { return StatusCode::NOT_FOUND.into_response() };
+    let Ok(data) = tokio::fs::read(format!("{dir}/{name}")).await else { return StatusCode::NOT_FOUND.into_response() };
+    let ct = match name.rsplit('.').next().unwrap_or("") { "mp4" => "video/mp4", "webm" => "video/webm", "m3u8" => "application/vnd.apple.mpegurl", "ts" => "video/mp2t", "mp3" => "audio/mpeg", "vtt" => "text/vtt", _ => "application/octet-stream" };
+    let len = data.len() as u64;
+    let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| r.strip_prefix("bytes="))
+        .and_then(|r| { let (a, b) = r.split_once('-')?; let (a, b): (u64, u64) = if a.is_empty() { let n: u64 = b.parse().ok()?; (len.saturating_sub(n), len - 1) } else { (a.parse().ok()?, if b.is_empty() { len - 1 } else { b.parse::<u64>().ok()?.min(len - 1) }) }; (a <= b && b < len).then_some((a, b)) });
+    let base = [(header::CONTENT_TYPE, ct.to_string()), (header::ACCEPT_RANGES, "bytes".to_string()), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string()), (header::CACHE_CONTROL, "public, max-age=300".to_string())];
+    match range {
+        Some((a, b)) => (StatusCode::PARTIAL_CONTENT, base, [(header::CONTENT_RANGE, format!("bytes {a}-{b}/{len}"))], data[a as usize..=b as usize].to_vec()).into_response(),
+        None => (base, data).into_response(),
+    }
+}
+// ---- rooms: a WebSocket fan-out hub for live chat and WebRTC signaling (/room/{name}) ----
+static ROOMS: std::sync::Mutex<std::collections::BTreeMap<String, tokio::sync::broadcast::Sender<(u64, String)>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSocketUpgrade, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+    let ok = !name.is_empty() && name.len() <= 40 && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+    if !ok { return axum::http::StatusCode::BAD_REQUEST.into_response(); }
+    let tx = { let mut m = ROOMS.lock().unwrap(); if m.len() > 500 { m.retain(|_, t| t.receiver_count() > 0); }
+               m.entry(name).or_insert_with(|| tokio::sync::broadcast::channel(64).0).clone() };
+    if tx.receiver_count() >= 50 { return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "room full").into_response(); }
+    up.max_message_size(64 * 1024).on_upgrade(move |mut s: WebSocket| async move {
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut rx = tx.subscribe();
+        let hello = serde_json::json!({"type": "welcome", "id": id, "peers": tx.receiver_count() - 1, "key_exchange": c.group, "post_quantum": c.pq, "protocol": "WebSocket over TLS"});
+        if s.send(Message::Text(hello.to_string().into())).await.is_err() { return; }
+        let _ = tx.send((id, serde_json::json!({"type": "join", "from": id, "key_exchange": c.group, "post_quantum": c.pq}).to_string()));
+        loop {
+            tokio::select! {
+                m = s.recv() => match m {
+                    Some(Ok(Message::Text(t))) => {
+                        // stamp the sender; the payload stays the client's JSON
+                        let v = serde_json::from_str::<serde_json::Value>(&t).unwrap_or(serde_json::json!({"type": "text", "text": t.to_string()}));
+                        let _ = tx.send((id, serde_json::json!({"from": id, "key_exchange": c.group, "post_quantum": c.pq, "msg": v}).to_string()));
+                    }
+                    Some(Ok(_)) => {}
+                    _ => break,
+                },
+                r = rx.recv() => match r {
+                    Ok((from, t)) if from != id => { if s.send(Message::Text(t.into())).await.is_err() { break; } }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                },
+            }
+        }
+        let _ = tx.send((id, serde_json::json!({"type": "leave", "from": id}).to_string()));
+    })
+}
+static SITE_PORTS: std::sync::OnceLock<(u16, u16)> = std::sync::OnceLock::new();
+async fn site_info() -> impl IntoResponse {
+    let (https, http) = SITE_PORTS.get().copied().unwrap_or((DEFAULT_PORT, HTTP_PORT));
+    (stream_headers("application/json"), serde_json::json!({"https_port": https, "http_port": http, "pq_required_port": PQ_REQUIRED_PORT, "classical_port": CLASSIC_PORT, "cnsa2_port": CNSA2_PORT, "media": MEDIA_DIR.get().is_some()}).to_string())
+}
+// ---- /playground: post-quantum primitives demo (pqc.rs). No WebAssembly build is available (aws-lc does not build for
+// wasm32), so every operation runs on THIS server on plaintext the visitor sends over TLS. There is no endpoint that accepts a private
+// key and none that generates one for the visitor. The server's own demo keys are random, live in memory only and change at every restart.
+const PLAYGROUND_HTML: &str = include_str!("playground.html");
+const PG_SIGN_PREFIX: &[u8] = b"unicomm-playground-demo-signature-not-an-endorsement\0";
+const PG_MAX_TEXT: usize = 16 * 1024;
+struct PgKeys { box_pk: Vec<u8>, box_sk: zeroize::Zeroizing<Vec<u8>>, sig_pk: Vec<u8>, sig_sk: zeroize::Zeroizing<Vec<u8>>, started: u64 }
+fn pg_keys() -> &'static PgKeys {
+    static K: std::sync::OnceLock<PgKeys> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let b = pqc::box_keygen(pqc::BoxAlg::MlKem1024X25519).expect("demo box key");
+        let s = pqc::dsa_keygen(pqc::SigAlg::MlDsa87).expect("demo signing key");
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        PgKeys { box_pk: b.public, box_sk: b.private, sig_pk: s.public, sig_sk: s.private, started }
+    })
+}
+/// At most 20 playground calls per second for the whole server.
+fn pg_allow() -> bool {
+    static W: std::sync::Mutex<Option<(std::time::Instant, u32)>> = std::sync::Mutex::new(None);
+    let mut w = W.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    match *w { Some((t, n)) if now.duration_since(t) < std::time::Duration::from_secs(1) => { if n >= 20 { return false; } *w = Some((t, n + 1)); } _ => *w = Some((now, 1)) }
+    true
+}
+fn pg_b64(v: &serde_json::Value, k: &str) -> Result<Option<Vec<u8>>, pqc::PqcError> {
+    use base64::Engine;
+    match v.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) if s.len() <= 4 * PG_MAX_TEXT => base64::engine::general_purpose::STANDARD.decode(s.trim()).map(Some).map_err(|_| pqc::PqcError::bad(format!("\"{k}\" is not valid base64"), "standard base64 with padding")),
+        Some(_) => Err(pqc::PqcError::bad(format!("\"{k}\" must be a base64 string (max {} bytes)", 4 * PG_MAX_TEXT), "")),
+    }
+}
+fn pg_text(v: &serde_json::Value, k: &str) -> Result<Option<Vec<u8>>, pqc::PqcError> {
+    match v.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) if s.len() <= PG_MAX_TEXT => Ok(Some(s.as_bytes().to_vec())),
+        Some(_) => Err(pqc::PqcError::bad(format!("\"{k}\" must be text of at most {PG_MAX_TEXT} bytes"), "")),
+    }
+}
+fn pg_run(op: &str, v: &serde_json::Value) -> Result<serde_json::Value, pqc::PqcError> {
+    use base64::Engine;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let k = pg_keys();
+    match op {
+        "encrypt" => {
+            let pt = pg_text(v, "plaintext")?.ok_or_else(|| pqc::PqcError::bad("\"plaintext\" is required", ""))?;
+            let (pk, whose) = match pg_b64(v, "public_key")? { Some(p) => (p, "the public key you supplied"), None => (k.box_pk.clone(), "this server's demo public key") };
+            let alg = if pk.len() == pqc::BoxAlg::MlKem1024.public_key_len() { pqc::BoxAlg::MlKem1024 } else { pqc::BoxAlg::MlKem1024X25519 };
+            let sealed = pqc::box_encrypt(alg, &pk, &pt, &pg_text(v, "aad")?.unwrap_or_default())?;
+            Ok(serde_json::json!({"ok": true, "alg": alg.name(), "to": whose, "sealed": b64(&sealed), "sealed_bytes": sealed.len(), "plaintext_bytes": pt.len()}))
+        }
+        "decrypt" => {
+            let sealed = pg_b64(v, "sealed")?.ok_or_else(|| pqc::PqcError::bad("\"sealed\" is required", ""))?;
+            let pt = pqc::box_decrypt(&k.box_sk, &sealed, &pg_text(v, "aad")?.unwrap_or_default())?;
+            Ok(serde_json::json!({"ok": true, "plaintext": String::from_utf8_lossy(&pt), "utf8": std::str::from_utf8(&pt).is_ok(), "plaintext_b64": b64(&pt)}))
+        }
+        "sign" => {
+            let m = pg_text(v, "message")?.ok_or_else(|| pqc::PqcError::bad("\"message\" is required", ""))?;
+            if m.len() > 4096 { return Err(pqc::PqcError::bad("message is limited to 4096 bytes in the demo", "")); }
+            let signed = [PG_SIGN_PREFIX, &m].concat();
+            let sig = pqc::dsa_sign(pqc::SigAlg::MlDsa87, &k.sig_sk, &signed)?;
+            Ok(serde_json::json!({"ok": true, "alg": "ml-dsa-87", "public_key": b64(&k.sig_pk), "signature": b64(&sig), "signed_message_b64": b64(&signed),
+                "note": "the server signs a fixed demo prefix plus your text, so this signature can never be mistaken for an endorsement"}))
+        }
+        "verify" => {
+            let alg = pqc::SigAlg::parse(v.get("alg").and_then(|a| a.as_str()).unwrap_or("ml-dsa-87"))?;
+            let pk = pg_b64(v, "public_key")?.unwrap_or_else(|| k.sig_pk.clone());
+            let msg = match pg_b64(v, "message_b64")? { Some(m) => m, None => pg_text(v, "message")?.ok_or_else(|| pqc::PqcError::bad("\"message\" or \"message_b64\" is required", ""))? };
+            let sig = pg_b64(v, "signature")?.ok_or_else(|| pqc::PqcError::bad("\"signature\" is required", ""))?;
+            Ok(serde_json::json!({"ok": true, "alg": alg.name(), "valid": pqc::dsa_verify(alg, &pk, &msg, &sig)?}))
+        }
+        o => Err(pqc::PqcError::bad(format!("unknown playground operation {o:?}"), "encrypt, decrypt, sign, verify")),
+    }
+}
+fn pg_headers() -> [(header::HeaderName, &'static str); 3] {
+    [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("x-content-type-options"), "nosniff")]
+}
+async fn playground() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"),
+      (header::HeaderName::from_static("x-content-type-options"), "nosniff"),
+      (header::HeaderName::from_static("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")], PLAYGROUND_HTML)
+}
+async fn pg_info() -> impl IntoResponse {
+    use base64::Engine;
+    let k = pg_keys();
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    (pg_headers(), serde_json::json!({"demo": true, "prototype": true, "audited": false, "wasm": false, "started_unix": k.started,
+        "note": "demo keys are random, kept in memory only and replaced at every restart; the server never accepts or generates private keys for visitors",
+        "box": {"alg": "ml-kem-1024+x25519", "public_key": b64(&k.box_pk), "public_key_bytes": k.box_pk.len()},
+        "signature": {"alg": "ml-dsa-87", "public_key": b64(&k.sig_pk), "public_key_bytes": k.sig_pk.len(), "signed_prefix": String::from_utf8_lossy(&PG_SIGN_PREFIX[..PG_SIGN_PREFIX.len() - 1])},
+        "limits": {"text_bytes": PG_MAX_TEXT, "sign_bytes": 4096, "calls_per_second": 20}}).to_string())
+}
+async fn pg_op(axum::extract::Path(op): axum::extract::Path<String>, body: Bytes) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let reply = |code: StatusCode, v: serde_json::Value| (code, pg_headers(), v.to_string()).into_response();
+    if !pg_allow() { return reply(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({"ok": false, "error_code": "RATE_LIMIT", "error": "playground is limited to 20 calls per second", "hint": "wait a second"})); }
+    let v: serde_json::Value = match serde_json::from_slice(&body) { Ok(v) => v, Err(e) => return reply(StatusCode::BAD_REQUEST, pqc::PqcError::bad(format!("body is not valid JSON: {e}"), "").to_json()) };
+    match std::panic::catch_unwind(|| pg_run(&op, &v)) {
+        Ok(Ok(r)) => reply(StatusCode::OK, r),
+        Ok(Err(e)) => reply(if e.code == "AUTH_FAILED" { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_REQUEST }, e.to_json()),
+        Err(_) => reply(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({"ok": false, "error_code": "CRYPTO", "error": "internal error"})),
+    }
+}
+fn playground_routes(r: Router) -> Router {
+    r.route("/playground", get(playground)).route("/playground/api/info", get(pg_info))
+        .route("/playground/api/{op}", axum::routing::post(pg_op).layer(axum::extract::DefaultBodyLimit::max(96 * 1024)))
+}
+fn app_router() -> Router {
+    let r = Router::new().route("/", get(index)).route("/ws", get(ws))
+        .route("/sse", get(sse)).route("/stream", get(chunked)).route("/download", get(download))
+        .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/metrics", get(metrics))
+        .route("/room/{name}", get(room)).route("/site.json", get(site_info));
+    let r = playground_routes(r);
+    if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
+    else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) }
+}
+// ---- public web tools (public mode only): check, request, cbom, compare. SSRF guard = check::Guard::Strict. ----
+static WEB_LIMIT: std::sync::OnceLock<unicomm_check::RateLimiter> = std::sync::OnceLock::new();
+static WEB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3); // at most 3 tool runs at once, globally
+const WEB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+fn web_json(status: http::StatusCode, v: serde_json::Value) -> axum::response::Response {
+    (status, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], v.to_string()).into_response()
+}
+fn web_err(status: http::StatusCode, code: &str, msg: &str) -> axum::response::Response { web_json(status, serde_json::json!({"ok": false, "error_code": code, "error": msg})) }
+/// Per-IP rate limit (20/min across all tool routes; a compare run is one request but opens five connections), then the global slot.
+fn web_admit(peer: Option<Extension<PeerIp>>) -> Result<tokio::sync::SemaphorePermit<'static>, axum::response::Response> {
+    let ip = peer.map(|p| p.0.0).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+    if !WEB_LIMIT.get_or_init(|| unicomm_check::RateLimiter::new(20, std::time::Duration::from_secs(60))).allow(ip) {
+        return Err(web_err(http::StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", "too many requests from this address (20 per minute)"));
+    }
+    WEB_SLOTS.try_acquire().map_err(|_| web_err(http::StatusCode::SERVICE_UNAVAILABLE, "BUSY", "3 checks are already running; try again in a few seconds"))
+}
+fn refused(e: anyhow::Error) -> axum::response::Response { web_err(http::StatusCode::BAD_REQUEST, "REFUSED", &format!("{e:#}")) }
+type Q = axum::extract::Query<std::collections::HashMap<String, String>>;
+fn q_url(q: &Q) -> Result<String, axum::response::Response> {
+    match q.get("url") { Some(u) if u.len() <= 2048 => Ok(u.clone()), Some(_) => Err(web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", "url too long")), None => Err(web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", "missing url=")) }
+}
+async fn web_check(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let url = match q_url(&axum::extract::Query(q.clone())) { Ok(u) => u, Err(r) => return r };
+    let policy = match q.get("policy").map(|p| Policy::parse(p)) { None => Policy::Hybrid, Some(Some(p @ (Policy::Hybrid | Policy::PqRequired))) => p, Some(_) => return web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", "policy must be hybrid or pq-required") };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    let o = unicomm_check::Opts { policy, ws_path: q.get("ws").cloned(), timeout: WEB_TIMEOUT, guard: unicomm_check::Guard::Strict };
+    match unicomm_check::check_url(&url, &o).await { Ok(r) => web_json(http::StatusCode::OK, r.json()), Err(e) => refused(e) }
+}
+async fn web_request(peer: Option<Extension<PeerIp>>, body: String) -> axum::response::Response {
+    if body.len() > 128 * 1024 { return web_err(http::StatusCode::PAYLOAD_TOO_LARGE, "BAD_REQUEST", "request body too large"); }
+    let spec = match serde_json::from_str::<serde_json::Value>(&body).map_err(anyhow::Error::from).and_then(|v| unicomm_web::parse_spec(&v)) { Ok(s) => s, Err(e) => return web_err(http::StatusCode::BAD_REQUEST, "BAD_REQUEST", &format!("{e:#}")) };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    match unicomm_web::request(&spec, unicomm_check::Guard::Strict, WEB_TIMEOUT).await { Ok(v) => web_json(http::StatusCode::OK, v), Err(e) => refused(e) }
+}
+async fn web_cbom(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let url = match q_url(&axum::extract::Query(q)) { Ok(u) => u, Err(r) => return r };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    match unicomm_web::cbom_endpoint(&url, unicomm_check::Guard::Strict, WEB_TIMEOUT).await { Ok(v) => web_json(http::StatusCode::OK, v), Err(e) => refused(e) }
+}
+async fn web_compare(axum::extract::Query(q): Q, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let url = match q_url(&axum::extract::Query(q)) { Ok(u) => u, Err(r) => return r };
+    let _permit = match web_admit(peer) { Ok(p) => p, Err(r) => return r };
+    match unicomm_web::compare(&url, unicomm_check::Guard::Strict, WEB_TIMEOUT).await { Ok(v) => web_json(http::StatusCode::OK, v), Err(e) => refused(e) }
+}
+async fn ca_pem() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "application/x-pem-file")], std::fs::read_to_string(cert_path("ca.pem")).unwrap_or_default())
+}
 /// Directory holding cert.pem / key.pem / ca.pem (default ./certs). Set once, before starting.
 pub fn set_cert_dir(d: &str) { let _ = CERT_DIR.set(d.to_string()); }
 pub fn cert_dir() -> String { CERT_DIR.get().cloned().unwrap_or_else(|| "certs".into()) }
 fn cert_path(f: &str) -> String { format!("{}/{f}", cert_dir()) }
 
+#[derive(Clone, Copy)]
+struct PeerIp(std::net::IpAddr);
 #[derive(Clone)]
 struct ConnInfo { proto: String, group: String, pq: bool, alpn: String, port: u16, cipher: String, profile: String }
 
@@ -74,7 +373,9 @@ pub fn ensure_certs() -> Result<()> {
         Ok(ca)
     }
     fn leaf_params() -> Result<rcgen::CertificateParams> {
-        let mut leaf = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()])?;
+        let mut names: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+        names.extend(PUBLIC.get().map(|p| p.domains.clone()).unwrap_or_default());
+        let mut leaf = CertificateParams::new(names)?;
         leaf.distinguished_name.push(DnType::CommonName, "localhost");
         leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -99,16 +400,17 @@ fn profile_label(kx: Kx) -> &'static str { Policy::from_kx(kx).name() }
 // ---- handshake telemetry: one JSON line per handshake on stdout + Prometheus counters on GET /metrics ----
 static METRICS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-fn bump(key: String) { if let Ok(mut m) = METRICS.lock() { *m.entry(key).or_insert(0) += 1; } }
+pub(crate) fn bump(key: String) { if let Ok(mut m) = METRICS.lock() { *m.entry(key).or_insert(0) += 1; } }
 
-fn log_handshake(peer: SocketAddr, proto: &str, group: &str, cipher: &str, kx: Kx) {
+pub(crate) fn log_handshake(peer: SocketAddr, proto: &str, group: &str, cipher: &str, kx: Kx) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     println!("{}", serde_json::json!({"ts": ts as u64, "event": "handshake", "peer": peer.to_string(), "proto": proto, "group": group, "cipher": cipher, "policy": profile_label(kx), "profile": profile_label(kx), "post_quantum": is_pq(group)}));
     bump(format!("unicomm_handshakes_total{{group=\"{}\",cipher=\"{}\",proto=\"{}\",policy=\"{}\",pq=\"{}\"}}", esc(group), esc(cipher), esc(proto), profile_label(kx), is_pq(group)));
 }
 
-fn log_refused(peer: SocketAddr, proto: &str, kx: Kx, err: &str) {
-    let reason = if err.contains("NoKxGroupsInCommon") || err.contains("no_pq_group") { "no_shared_group" }
+pub(crate) fn log_refused(peer: SocketAddr, proto: &str, kx: Kx, err: &str) {
+    let reason = if err.contains("NoCertificatesPresented") || err.contains("CertificateRequired") || err.contains("client certificate") { "client_cert_required" }
+        else if err.contains("NoKxGroupsInCommon") || err.contains("no_pq_group") { "no_shared_group" }
         else if err.contains("NoCipherSuitesInCommon") { "no_shared_cipher" }
         else if err.contains("NoSignatureSchemesInCommon") || err.contains("UnsupportedSignatureAlgorithm") { "no_shared_signature" }
         else if err.contains("ProtocolVersion") || err.contains("Tls12NotOffered") || err.contains("SupportedVersionsExtensionRequired") { "protocol_version" }
@@ -128,38 +430,62 @@ async fn metrics() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out)
 }
 
-fn server_config(kx: Kx, alpn: &[&[u8]]) -> Result<rustls::ServerConfig> { server_config_with(kx, alpn, None) }
+fn server_config(kx: Kx, alpn: &[&[u8]]) -> Result<rustls::ServerConfig> {
+    let real = PUBLIC.get().and_then(|p| p.cert.clone()).filter(|_| kx != Kx::Cnsa2);
+    server_config_with(kx, alpn, real.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))
+}
 
 /// The one TLS server policy (provider, versions, server cipher order) for every listener in this crate, with an
 /// optional explicit (cert chain PEM, key PEM) instead of the local dev PKI. The relay uses it for its shop leg.
 pub fn server_config_with(kx: Kx, alpn: &[&[u8]], cert_key: Option<(&str, &str)>) -> Result<rustls::ServerConfig> {
+    server_config_mtls(kx, alpn, cert_key, None)
+}
+
+/// Snapshot of the handshake/proxy counters (for the proxy's optional metrics route).
+pub(crate) fn metrics_snapshot() -> std::collections::BTreeMap<String, u64> { METRICS.lock().map(|m| m.clone()).unwrap_or_default() }
+
+/// Like server_config_with, and when client_ca (PEM file of CA certificates) is given, requires a client certificate
+/// signed by one of them (mTLS). Handshakes without a valid client certificate fail.
+pub fn server_config_mtls(kx: Kx, alpn: &[&[u8]], cert_key: Option<(&str, &str)>, client_ca: Option<&str>) -> Result<rustls::ServerConfig> {
     let (certs, key) = match cert_key {
         Some((c, k)) => (CertificateDer::pem_file_iter(c)?.collect::<Result<Vec<_>, _>>()?, PrivateKeyDer::from_pem_file(k)?),
         None => load_cert(kx)?,
     };
-    let mut cfg = rustls::ServerConfig::builder_with_provider(provider(kx))
-        .with_protocol_versions(tls_versions(kx))?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)?;
+    let builder = rustls::ServerConfig::builder_with_provider(provider(kx)).with_protocol_versions(tls_versions(kx))?;
+    let builder = match client_ca {
+        None => builder.with_no_client_auth(),
+        Some(f) => {
+            let mut roots = rustls::RootCertStore::empty();
+            for c in CertificateDer::pem_file_iter(f).map_err(|e| anyhow::anyhow!("cannot read client CA file {f}: {e}"))? { roots.add(c?)?; }
+            builder.with_client_cert_verifier(rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider(kx)).build()?)
+        }
+    };
+    let mut cfg = builder.with_single_cert(certs, key)?;
     cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
     cfg.ignore_client_order = true; // server order wins: AES-256-GCM first
     Ok(cfg)
 }
 
-async fn index(Extension(c): Extension<ConnInfo>) -> impl IntoResponse {
+async fn index(h: axum::http::HeaderMap, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+    if wants_html(&h) {
+        return ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".to_string()),
+                 (header::ALT_SVC, if c.port == 0 { "clear".to_string() } else { format!("h3=\":{}\"; ma=86400", c.port) })], SITE_HTML).into_response();
+    }
     let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"{}\",\"alpn\":\"{}\",\"key_exchange\":\"{}\",\"cipher\":\"{}\",\"policy\":\"{}\",\"profile\":\"{}\",\"post_quantum\":{}}}\n",
         c.proto, c.alpn, c.group, c.cipher, c.profile, c.profile, c.pq);
     ([(header::CONTENT_TYPE, "application/json".to_string()),
       (header::ALT_SVC, if c.port == 0 { String::new() } else { format!("h3=\":{}\"; ma=86400", c.port) }),
-      (header::STRICT_TRANSPORT_SECURITY, if c.port == 0 { "max-age=0".to_string() } else { "max-age=300".to_string() }),
-      (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string())], body)
+      (header::STRICT_TRANSPORT_SECURITY, if c.port == 0 || public() { "max-age=0".to_string() } else { "max-age=300".to_string() }),
+      (header::CACHE_CONTROL, "no-store".to_string()),
+      (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string())], body).into_response()
 }
 
 async fn ws(up: WebSocketUpgrade, Extension(c): Extension<ConnInfo>) -> impl IntoResponse {
     up.on_upgrade(move |mut s: WebSocket| async move {
         let _ = s.send(Message::Text(format!("hello over wss, key_exchange={} post_quantum={}", c.group, c.pq).into())).await;
         while let Some(Ok(m)) = s.recv().await {
-            if let Message::Text(t) = m { if s.send(Message::Text(format!("echo: {t}").into())).await.is_err() { break; } }
+            let r = match m { Message::Text(t) => s.send(Message::Text(format!("echo: {t}").into())).await, Message::Binary(b) => s.send(Message::Binary(b)).await, _ => Ok(()) };
+            if r.is_err() { break; }
         }
     })
 }
@@ -195,16 +521,17 @@ async fn api_custom(axum::extract::Query(q): axum::extract::Query<std::collectio
 
 async fn serve_tls_tcp(port: u16, kx: Kx) -> Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(server_config(kx, &[b"h2", b"http/1.1"])?));
-    let l4 = TcpListener::bind(("127.0.0.1", port)).await?;
-    let l6 = TcpListener::bind(("::1", port)).await.ok();
+    let mut ls = Vec::new();
+    for (i, a) in bind_addrs(port).into_iter().enumerate() {
+        match TcpListener::bind(a).await { Ok(l) => ls.push(l), Err(e) if i == 0 => return Err(anyhow::anyhow!("bind {a}: {e}")), Err(_) => {} }
+    }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(tokio::net::TcpStream, SocketAddr)>(256);
-    for l in std::iter::once(l4).chain(l6) {
+    for l in ls {
         let tx = tx.clone();
         tokio::spawn(async move { while let Ok(c) = l.accept().await { if tx.send(c).await.is_err() { break; } } });
     }
     drop(tx);
-    let router = Router::new().route("/", get(index)).route("/ws", get(ws))
-        .route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)).route("/metrics", get(metrics));
+    let router = app_router();
     loop {
         let Some((tcp, peer)) = rx.recv().await else { return Ok(()) };
         let (acceptor, router) = (acceptor.clone(), router.clone());
@@ -223,7 +550,7 @@ async fn serve_tls_tcp(port: u16, kx: Kx) -> Result<()> {
             let info = ConnInfo { proto: if alpn == "h2" { "HTTP/2".into() } else { "HTTP/1.1".into() }, pq: is_pq(&group), group: group.clone(), alpn, port, cipher: cipher.clone(), profile: profile_label(kx).into() };
             log_handshake(peer, &info.proto, &group, &cipher, kx);
             if !info.pq { eprintln!("[info] :{port} ({}) {peer} negotiated classical key exchange {group}: not post-quantum", profile_label(kx)); }
-            let svc = TowerToHyperService::new(router.layer(Extension(info)));
+            let svc = TowerToHyperService::new(router.layer(Extension(info)).layer(Extension(PeerIp(peer.ip()))));
             let _ = auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(tls), svc).await;
         });
     }
@@ -261,12 +588,16 @@ async fn serve_console(l: TcpListener) -> Result<()> {
     Ok(())
 }
 
-async fn serve_plain_http() -> Result<()> {
+async fn serve_plain_http(port: u16) -> Result<()> {
     // Plain HTTP + ws:// for comparison only. Never enabled by default (ADR-0010).
     let router = Router::new().route("/", get(index)).route("/ws", get(ws))
-        .layer(Extension(ConnInfo { proto: "HTTP/1.1 (plaintext)".into(), group: "none".into(), pq: false, alpn: "".into(), port: 0, cipher: "none".into(), profile: "plaintext-demo".into() }));
-    if let Ok(l6) = TcpListener::bind(("::1", HTTP_PORT)).await { let r6 = router.clone(); tokio::spawn(async move { let _ = axum::serve(l6, r6).await; }); }
-    axum::serve(TcpListener::bind(("127.0.0.1", HTTP_PORT)).await?, router).await?;
+        .route("/sse", get(sse)).route("/stream", get(chunked)).route("/download", get(download))
+        .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/site.json", get(site_info)).route("/room/{name}", get(room));
+    let router = if public() { router.route("/ca.pem", get(ca_pem)) } else { router };
+    let router = router.layer(Extension(ConnInfo { proto: "HTTP/1.1 (plaintext)".into(), group: "none".into(), pq: false, alpn: "".into(), port: 0, cipher: "none".into(), profile: "plaintext-demo".into() }));
+    let addrs = bind_addrs(port);
+    for a in addrs.iter().skip(1) { if let Ok(l) = TcpListener::bind(a).await { let r = router.clone(); tokio::spawn(async move { let _ = axum::serve(l, r).await; }); } }
+    axum::serve(TcpListener::bind(addrs[0]).await.map_err(|e| anyhow::anyhow!("bind {}: {e}", addrs[0]))?, router).await?;
     Ok(())
 }
 
@@ -274,10 +605,9 @@ async fn serve_h3(port: u16, kx: Kx) -> Result<()> {
     // The negotiated group is read per connection (quic_conn_group), so hybrid listeners report it too.
     let tls = server_config(kx, &[b"h3"])?;
     let qcfg = quinn::ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::with_initial(Arc::new(tls), quic_initial_suite())?));
-    if let Ok(ep6) = quinn::Endpoint::server(qcfg.clone(), SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))) {
-        tokio::spawn(accept_h3(ep6, port, kx));
-    }
-    let ep = quinn::Endpoint::server(qcfg, SocketAddr::from(([127, 0, 0, 1], port)))?;
+    let addrs = bind_addrs(port);
+    for a in addrs.iter().skip(1) { if let Ok(ep) = quinn::Endpoint::server(qcfg.clone(), *a) { tokio::spawn(accept_h3(ep, port, kx)); } }
+    let ep = quinn::Endpoint::server(qcfg, addrs[0]).map_err(|e| anyhow::anyhow!("bind udp {}: {e}", addrs[0]))?;
     accept_h3(ep, port, kx).await;
     Ok(())
 }
@@ -290,17 +620,31 @@ async fn accept_h3(ep: quinn::Endpoint, port: u16, kx: Kx) {
             let group = quic_conn_group(&conn, kx);
             let cipher = quic_cipher(kx);
             log_handshake(peer, "HTTP/3", &group, &cipher, kx);
-            let kx_name = group.clone();
             let profile = profile_label(kx);
+            let info = ConnInfo { proto: "HTTP/3".into(), pq: is_pq(&group), group: group.clone(), alpn: "h3".into(), port, cipher: cipher.clone(), profile: profile.into() };
+            let router = app_router().layer(Extension(info)).layer(Extension(PeerIp(peer.ip())));
             let mut h3c = match h3::server::Connection::new(h3_quinn::Connection::new(conn)).await { Ok(c) => c, Err(_) => return };
             while let Ok(Some(resolver)) = h3c.accept().await {
-                let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"HTTP/3\",\"key_exchange\":\"{kx_name}\",\"cipher\":\"{cipher}\",\"policy\":\"{profile}\",\"profile\":\"{profile}\",\"post_quantum\":{}}}\n", is_pq(&kx_name));
+                let router = router.clone();
                 tokio::spawn(async move {
-                    let Ok((_req, mut stream)) = resolver.resolve_request().await else { return };
-                    let resp = http::Response::builder().header("content-type", "application/json")
-                        .header("alt-svc", HeaderValue::from_str(&format!("h3=\":{port}\"")).unwrap()).header("access-control-allow-origin", "*").body(()).unwrap();
-                    let _ = stream.send_response(resp).await;
-                    let _ = stream.send_data(Bytes::from(body)).await;
+                    // HTTP/3 goes through the same axum router as TCP, so every route (SSE, streaming, upload, media) works over QUIC.
+                    use bytes::Buf;
+                    use http_body_util::BodyExt;
+                    use tower_service::Service;
+                    let Ok((req, mut stream)) = resolver.resolve_request().await else { return };
+                    let mut body = Vec::new();
+                    while let Ok(Some(mut chunk)) = stream.recv_data().await {
+                        while chunk.has_remaining() { let c = chunk.chunk(); body.extend_from_slice(c); let n = c.len(); chunk.advance(n); }
+                        if body.len() as u64 > MAX_XFER { break; }
+                    }
+                    let (parts, ()) = req.into_parts();
+                    let Ok(resp) = router.clone().call(http::Request::from_parts(parts, axum::body::Body::from(body))).await;
+                    let (mut parts, mut b) = resp.into_parts();
+                    parts.headers.remove(header::CONTENT_LENGTH); // QUIC frames carry the length; a stale value breaks streamed bodies
+                    if stream.send_response(http::Response::from_parts(parts, ())).await.is_err() { return; }
+                    while let Some(Ok(f)) = b.frame().await {
+                        if let Ok(d) = f.into_data() { if !d.is_empty() && stream.send_data(d).await.is_err() { return; } }
+                    }
                     let _ = stream.finish().await;
                 });
             }
@@ -323,23 +667,39 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     let main_kx = main_policy.kx();
     let demo = args.iter().any(|a| a == "--demo-insecure");
     let cnsa2 = flag("--profile").as_deref() == Some("cnsa2");
+    if args.iter().any(|a| a == "--public") {
+        let cert = match (flag("--cert"), flag("--key")) {
+            (Some(c), Some(k)) => Some((c, k)),
+            (None, None) => None,
+            _ => anyhow::bail!("--cert and --key go together"),
+        };
+        let domains = flag("--domain").map(|d| d.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+        let _ = PUBLIC.set(PublicCfg { cert, domains });
+    }
+    if let Some(d) = flag("--cert-dir") { set_cert_dir(&d); }
+    if let Some(d) = flag("--media-dir") { let _ = MEDIA_DIR.set(d); }
+    let port_flag = |name: &str, d: u16| -> Result<u16> { flag(name).map(|p| p.parse::<u16>().map_err(|e| anyhow::anyhow!("{name} {p}: {e}"))).transpose().map(|p| p.unwrap_or(d)) };
+    let main_port = port_flag("--https-port", DEFAULT_PORT)?;
+    let http_port = port_flag("--http-port", HTTP_PORT)?;
+    let _ = SITE_PORTS.set((main_port, http_port));
+    if public() { println!("  [public] all interfaces; real certificate: {}", if PUBLIC.get().unwrap().cert.is_some() { "yes (non-cnsa2 listeners)" } else { "no (local dev PKI)" }); }
     load_or_create_cert()?; // once, before the listeners start (they ran concurrently and raced)
     println!("UniComm MVP (TLS policy per listener; default policy hybrid)");
-    println!("  https+wss :{DEFAULT_PORT}  policy {}  groups {:?}", main_policy.name(), group_names(&provider(main_kx)));
-    let mut tasks = vec![tokio::spawn(serve_tls_tcp(DEFAULT_PORT, main_kx))];
+    println!("  https+wss :{main_port}  policy {}  groups {:?}", main_policy.name(), group_names(&provider(main_kx)));
+    let mut tasks = vec![tokio::spawn(serve_tls_tcp(main_port, main_kx))];
     if main_kx == Kx::Cnsa2 {
-        println!("  h3   udp/{DEFAULT_PORT}  not offered (policy cnsa2: rustls QUIC requires AES-128-GCM to be negotiable)");
+        println!("  h3   udp/{main_port}  not offered (policy cnsa2: rustls QUIC requires AES-128-GCM to be negotiable)");
     } else {
-        println!("  h3   udp/{DEFAULT_PORT}  policy {}", main_policy.name());
-        tasks.push(tokio::spawn(serve_h3(DEFAULT_PORT, main_kx)));
+        println!("  h3   udp/{main_port}  policy {}", main_policy.name());
+        tasks.push(tokio::spawn(serve_h3(main_port, main_kx)));
     }
     println!("  https+wss+h3 :{PQ_REQUIRED_PORT}  policy pq-required  groups {:?}", group_names(&provider(Kx::Require)));
     tasks.push(tokio::spawn(serve_tls_tcp(PQ_REQUIRED_PORT, Kx::Require)));
     tasks.push(tokio::spawn(serve_h3(PQ_REQUIRED_PORT, Kx::Require)));
-    println!("  metrics   https://localhost:{DEFAULT_PORT}/metrics");
+    println!("  metrics   https://localhost:{main_port}/metrics");
     // Console port: --ui-port N, else a random free port in 21118..=21218. --ui-port 0 disables it.
     let ui_req: Option<u16> = flag("--ui-port").and_then(|p| p.parse().ok());
-    if ui_req != Some(0) {
+    if ui_req != Some(0) && !(public() && ui_req.is_none()) {
         let l = match ui_req {
             Some(p) => TcpListener::bind(("127.0.0.1", p)).await.map_err(|e| anyhow::anyhow!("--ui-port {p}: {e}"))?,
             None => {
@@ -361,13 +721,35 @@ pub async fn run(args: Vec<String>) -> Result<()> {
         tasks.push(tokio::spawn(serve_tls_tcp(CNSA2_PORT, Kx::Cnsa2)));
     }
     if demo {
-        println!("  [demo-insecure] http+ws   :{HTTP_PORT}  plaintext");
+        println!("  [demo-insecure] http+ws   :{http_port}  plaintext");
         println!("  [demo-insecure] https+wss :{CLASSIC_PORT}  policy classical  groups {:?}", group_names(&provider(Kx::Classical)));
         println!("  [demo-insecure] h3   udp/{CLASSIC_PORT}  policy classical");
-        tasks.push(tokio::spawn(serve_plain_http()));
+        tasks.push(tokio::spawn(serve_plain_http(http_port)));
         tasks.push(tokio::spawn(serve_tls_tcp(CLASSIC_PORT, Kx::Classical)));
         tasks.push(tokio::spawn(serve_h3(CLASSIC_PORT, Kx::Classical)));
     }
     for t in tasks { t.await??; }
     Ok(())
+}
+
+#[cfg(test)]
+mod playground_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn playground_round_trip_and_limits() {
+        let e = pg_run("encrypt", &json!({"plaintext": "hi", "aad": "a"})).unwrap();
+        assert_eq!(e["to"], "this server's demo public key");
+        let d = pg_run("decrypt", &json!({"sealed": e["sealed"], "aad": "a"})).unwrap();
+        assert_eq!(d["plaintext"], "hi");
+        assert_eq!(pg_run("decrypt", &json!({"sealed": e["sealed"], "aad": "b"})).unwrap_err().code, "AUTH_FAILED");
+        let s = pg_run("sign", &json!({"message": "m"})).unwrap();
+        let ok = pg_run("verify", &json!({"message_b64": s["signed_message_b64"], "signature": s["signature"]})).unwrap();
+        assert_eq!(ok["valid"], true);
+        assert_eq!(pg_run("verify", &json!({"message": "m", "signature": s["signature"]})).unwrap()["valid"], false, "unprefixed message must not verify");
+        assert!(pg_run("encrypt", &json!({"plaintext": "x".repeat(PG_MAX_TEXT + 1)})).is_err());
+        assert!(pg_run("sign", &json!({"message": "x".repeat(5000)})).is_err());
+        assert!(pg_run("keygen", &json!({})).is_err(), "the playground must not generate keys for visitors");
+        assert!(pg_run("sign", &json!({"message": "m", "private_key": "AAAA"})).is_ok(), "an extra private_key field is ignored, never used");
+    }
 }

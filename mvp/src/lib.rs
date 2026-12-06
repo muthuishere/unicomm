@@ -108,15 +108,27 @@ pub fn quic_initial_suite() -> rustls::quic::Suite {
 /// One client TLS config for every client in this crate (probe, ffi, pqcurl). Versions per tls_versions(kx).
 /// native_roots: also trust the OS roots. ca: extra trusted CA PEM file.
 pub fn client_tls(kx: Kx, ca: Option<&str>, native_roots: bool, alpn: &[&[u8]]) -> anyhow::Result<Arc<rustls::ClientConfig>> {
+    client_tls_auth(kx, ca, native_roots, alpn, None)
+}
+
+/// client_tls plus an optional client certificate (chain PEM file, key PEM file) for mTLS.
+pub fn client_tls_auth(kx: Kx, ca: Option<&str>, native_roots: bool, alpn: &[&[u8]], client: Option<(&str, &str)>) -> anyhow::Result<Arc<rustls::ClientConfig>> {
     use rustls::pki_types::{pem::PemObject, CertificateDer};
     let mut roots = rustls::RootCertStore::empty();
     if native_roots { for c in rustls_native_certs::load_native_certs().certs { let _ = roots.add(c); } }
     if let Some(f) = ca {
         for c in CertificateDer::pem_file_iter(f).map_err(|e| anyhow::anyhow!("cannot read CA file {f}: {e}"))? { roots.add(c?)?; }
     }
-    let mut cfg = rustls::ClientConfig::builder_with_provider(provider(kx))
+    let b = rustls::ClientConfig::builder_with_provider(provider(kx))
         .with_protocol_versions(tls_versions(kx))?
-        .with_root_certificates(roots).with_no_client_auth();
+        .with_root_certificates(roots);
+    let mut cfg = match client {
+        None => b.with_no_client_auth(),
+        Some((c, k)) => {
+            let chain = CertificateDer::pem_file_iter(c).map_err(|e| anyhow::anyhow!("cannot read client cert {c}: {e}"))?.collect::<Result<Vec<_>, _>>()?;
+            b.with_client_auth_cert(chain, rustls::pki_types::PrivateKeyDer::from_pem_file(k).map_err(|e| anyhow::anyhow!("cannot read client key {k}: {e}"))?)?
+        }
+    };
     cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
     Ok(Arc::new(cfg))
 }
@@ -156,9 +168,14 @@ pub fn is_pq(name: &str) -> bool { name.to_ascii_uppercase().contains("MLKEM") }
 
 pub mod server;
 pub mod relay;
+pub mod proxy;
 pub mod ffi;
 pub mod cbom;
+pub mod check;
+pub mod webtools;
 pub mod signing;
+pub mod pqc;
+pub mod pqc_cli;
 
 pub mod probe {
     use super::*;

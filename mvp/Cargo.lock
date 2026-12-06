@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "pq-mvp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -1101,6 +1101,7 @@ dependencies = [
  "tower-service",
  "x509-parser",
  "yamux",
+ "zeroize",
 ]
 
 [[package]]

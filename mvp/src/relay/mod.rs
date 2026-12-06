@@ -12,6 +12,8 @@ pub mod metrics;
 pub mod rawws;
 pub mod session;
 pub mod shop;
+pub mod tokens;
+pub mod tunnel;
 pub mod wsio;
 
 use crate::Policy;
@@ -44,6 +46,8 @@ pub struct Config {
     pub idle_timeout: Duration,
     /// Re-check the key of a live session this often (--auth-url only).
     pub recheck: Duration,
+    /// Some: tunnel mode, a public visitor listener routed by Host (see tunnel.rs). None: the OwnShop relay, unchanged.
+    pub tunnel: Option<tunnel::TunnelConfig>,
 }
 
 impl Config {
@@ -60,6 +64,7 @@ impl Config {
             ping_every: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(25),
             recheck: Duration::from_secs(300),
+            tunnel: None,
         }
     }
 }
@@ -75,11 +80,13 @@ pub struct State {
 }
 
 impl State {
-    pub fn auth_rechecks(&self) -> bool { matches!(self.auth, Auth::Url(_)) }
+    pub fn auth_rechecks(&self) -> bool { matches!(self.auth, Auth::Url(_) | Auth::Tokens(_)) }
 }
 
 pub struct Relay {
     pub shop_addr: std::net::SocketAddr,
+    /// Tunnel mode: the public visitor listener.
+    pub public_addr: Option<std::net::SocketAddr>,
     /// "127.0.0.1:port" or "unix:/path".
     pub forward_addr: String,
     pub state: Arc<State>,
@@ -124,6 +131,27 @@ pub async fn start(cfg: Config) -> Result<Relay> {
         return Err(anyhow!("--plain (ws://) is for local tests and may only bind loopback, not {shop_addr} (ADR-0010); drop --plain to serve wss://"));
     }
     let mut tasks = vec![tokio::spawn(shop::serve(shop_l, state.clone(), tls))];
+    // Tunnel mode: the public visitor listener, with its own policy and certificate (default: the client leg's).
+    let mut public_addr = None;
+    if let Some(tc) = cfg.tunnel {
+        if !matches!(tc.policy, Policy::Hybrid | Policy::PqRequired) {
+            return Err(anyhow!("the tunnel visitor leg supports hybrid (default) or pq-required, not {}", tc.policy.name()));
+        }
+        let vtls = if tc.plain {
+            None
+        } else {
+            let cert = tc.cert.clone().or_else(|| cfg.cert.clone());
+            let c = crate::server::server_config_with(tc.policy.kx(), &[b"http/1.1"], cert.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))
+                .context("visitor TLS setup (pass --public-cert and --public-key, or --cert and --key, or --public-plain for tests)")?;
+            Some(tokio_rustls::TlsAcceptor::from(Arc::new(c)))
+        };
+        let (l, a) = shop::bind(&tc.listen).await.with_context(|| format!("public listener {}", tc.listen))?;
+        if tc.plain && !a.ip().is_loopback() {
+            return Err(anyhow!("--public-plain (http://) is for local tests and may only bind loopback, not {a} (ADR-0010)"));
+        }
+        public_addr = Some(a);
+        tasks.push(tokio::spawn(tunnel::serve(l, state.clone(), Arc::new(tc), vtls)));
+    }
 
     let forward_addr = if let Some(path) = cfg.forward_listen.strip_prefix("unix:") {
         #[cfg(unix)]
@@ -157,7 +185,7 @@ pub async fn start(cfg: Config) -> Result<Relay> {
         }));
         a.to_string()
     };
-    Ok(Relay { shop_addr, forward_addr, state, tasks })
+    Ok(Relay { shop_addr, public_addr, forward_addr, state, tasks })
 }
 
 async fn forward_conn<I>(io: I, peer: IpAddr, st: Arc<State>)

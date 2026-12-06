@@ -9,6 +9,8 @@ use tokio::net::TcpStream;
 pub enum Auth {
     Keys(HashMap<String, String>),
     Url(UrlAuth),
+    /// Tunnel mode: name -> sha256(token) registry file, reloaded when it changes.
+    Tokens(Arc<super::tokens::TokenStore>),
 }
 
 pub enum Verdict {
@@ -36,6 +38,11 @@ impl Auth {
                 Some(_) => Verdict::Refuse { status: 401, code: "unauthorized", body: None },
             },
             Auth::Url(u) => u.check(name, key).await,
+            // 401 for an unknown name too: the dial must not tell a stranger which names exist
+            Auth::Tokens(t) => match t.check(name, key) {
+                super::tokens::Check::Ok => Verdict::Allow,
+                _ => Verdict::Refuse { status: 401, code: "unauthorized", body: None },
+            },
         }
     }
 }

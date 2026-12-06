@@ -10,4 +10,10 @@ run python sh -c 'cd python && python3 demo.py'
 run ts     sh -c 'cd ts && node demo.ts'
 run csharp sh -c 'cd csharp && dotnet run --project Demo -v q --nologo'
 run java   sh -c 'cd java && java --enable-native-access=ALL-UNNAMED Demo.java'
+# Post-quantum primitives (uni_pqc_json): no server needed.
+run go-pqc     sh -c 'cd go && CGO_ENABLED=0 go test ./unicomm'
+run python-pqc sh -c 'cd python && python3 test_pqc.py'
+run ts-pqc     sh -c 'cd ts && node pqc_test.ts'
+run csharp-pqc sh -c 'cd csharp && dotnet run --project PqcTest -v q --nologo'
+run java-pqc   sh -c 'cd java && java --enable-native-access=ALL-UNNAMED PqcTest.java'
 exit $rc

@@ -1,0 +1,48 @@
+---
+title: "Install and release assets"
+description: "Release binaries for macOS, Linux and Windows, the native library the bindings load, and building from source."
+---
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+## Release assets (v0.1.1)
+
+Download from the [v0.1.1 release page](https://github.com/muthuishere/unicomm/releases/tag/v0.1.1). Asset names start with
+`unicomm-v0.1.1-<platform>`:
+
+| Platform | Asset prefix |
+|---|---|
+| macOS, Apple silicon | `unicomm-v0.1.1-macos-arm64` |
+| Linux, x86-64 | `unicomm-v0.1.1-linux-x64` |
+| Linux, ARM64 | `unicomm-v0.1.1-linux-arm64` |
+| Windows, x86-64 | `unicomm-v0.1.1-windows-x64` |
+
+Check the download against the `SHA256SUMS` file attached to the release before you run it.
+
+<Aside type="note" title="What was verified">
+The v0.1.0 pre-release shipped macOS arm64 and Windows x64 only. The Linux assets and the exact archive layout are a v0.1.1 build target; this
+docs build did not download or run any release asset. If an asset is missing from the release page, build from source.
+</Aside>
+
+## Build from source
+
+Needs Rust stable (edition 2024). The Go parts need Go 1.26 (the module files declare `go 1.26.0`).
+
+```sh
+git clone https://github.com/muthuishere/unicomm
+cd unicomm/mvp
+cargo build --release
+ls target/release   # pq-mvp, pqcurl, unicomm, unicomm-relay, client, pqbench, libunicomm_core.{dylib,so}
+```
+
+## The native library
+
+The bindings (Go, TypeScript, Python, C# and Java) all load the same shared library. File names: `libunicomm_core.dylib` (macOS),
+`libunicomm_core.so` (Linux), `unicomm_core.dll` (Windows). Search order: `$UNICOMM_LIB` (full path), next to the package or executable, then the
+nearest `target/release` or `mvp/target/release` walking up from the working directory. The pure-Go client (`mvp/relay/goclient`) needs no
+library at all.
+
+## Local certificates and trust
+
+The demo server creates a local CA in `mvp/certs/` on first run (never committed). To trust it in the OS and browsers, build `unicerts`
+(`cd mvp/tools/unicerts && go build -o ../../target/unicerts .`) and run `unicerts setup`; `unicerts remove` undoes it. This changes your
+trust store, so run it only when you mean to.

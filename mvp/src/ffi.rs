@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const ABI_VERSION: i32 = 2;
-pub const LIB_VERSION: &str = "0.3.0";
+pub const LIB_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -48,7 +48,7 @@ pub extern "C" fn uni_string_free(p: *mut c_char) {
     if !p.is_null() { unsafe { drop(CString::from_raw(p)); } }
 }
 
-/// JSON describing this library: {"abi":2,"version":"0.3.0","policies":[...],"default_policy":"hybrid","key_exchange":{...}}.
+/// JSON describing this library: {"abi":2,"version":"0.1.1","policies":[...],"default_policy":"hybrid","key_exchange":{...}}.
 /// Free with uni_string_free.
 #[unsafe(no_mangle)]
 pub extern "C" fn uni_version_json() -> *mut c_char {
@@ -107,6 +107,20 @@ pub extern "C" fn uni_request(url: *const c_char, mode: i32, http3: i32, ca_path
 pub extern "C" fn uni_request_json(opts_json: *const c_char, out_json_p: *mut *mut c_char) -> i32 {
     let opts = unsafe { cstr(opts_json) }.unwrap_or_default();
     run_json(&opts, out_json_p)
+}
+
+/// Additive (ABI stays 2): post-quantum primitives, JSON in, JSON out. See pqc.rs call_json for the ops
+/// (algorithms, keygen, encapsulate, decapsulate, sign, verify, aead_seal, aead_open, box_seal, box_open); binary values are base64.
+/// *out_json: {"ok":true,...} or {"ok":false,"error_code":"BAD_INPUT"|"BAD_KEY"|"AUTH_FAILED"|"CRYPTO","error","hint"}.
+/// Private keys appear in the JSON text: the string is freed (not wiped) by uni_string_free, so treat the caller's copy as sensitive.
+/// Free *out_json with uni_string_free. Returns 0 on success, 1 on an error reply, 2 on an internal error.
+#[unsafe(no_mangle)]
+pub extern "C" fn uni_pqc_json(op_json: *const c_char, out_json_p: *mut *mut c_char) -> i32 {
+    let opts = unsafe { cstr(op_json) }.unwrap_or_default();
+    match std::panic::catch_unwind(|| crate::pqc::call_json_str(&opts)) {
+        Ok(v) => { let rc = if v["ok"] == true { 0 } else { 1 }; out_json(out_json_p, v); rc }
+        Err(_) => { out_json(out_json_p, serde_json::json!({"ok": false, "error_code": "CRYPTO", "error": "internal panic in unicomm_core", "hint": "this is a bug: please report it"})); 2 }
+    }
 }
 
 fn run_json(opts: &str, out: *mut *mut c_char) -> i32 {

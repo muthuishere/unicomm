@@ -140,11 +140,22 @@ public final class UniComm {
                 str(v.get("default_policy"), "hybrid"), profiles, kx);
     }
 
+    /** One post-quantum operation as JSON in, JSON out (used by Pqc.java). */
+    static String pqcCall(String opJson) {
+        Native n = Native.get();
+        if (n.pqc == null) throw new UniCommException(LIBRARY, "native core has no uni_pqc_json", "rebuild the core: cargo build --release in mvp/");
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment out = a.allocate(ValueLayout.ADDRESS);
+            int rc = (int) n.pqc.invokeExact(a.allocateFrom(opJson), out);
+            return n.take(out.get(ValueLayout.ADDRESS, 0));
+        } catch (UniCommException e) { throw e; } catch (Throwable t) { throw new UniCommException(LIBRARY, t.toString(), ""); }
+    }
+
     private static String str(Object o, String dflt) { return o == null ? dflt : String.valueOf(o); }
 
     private static final class Native {
         private static Native instance;
-        final MethodHandle free, request, version;
+        final MethodHandle free, request, version, pqc; // pqc is null when the core predates uni_pqc_json
         static synchronized Native get() { if (instance == null) instance = new Native(); return instance; }
 
         private Native() {
@@ -172,6 +183,8 @@ public final class UniComm {
             request = l.downcallHandle(lib.find("uni_request_json").orElseThrow(),
                     FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
             version = l.downcallHandle(lib.find("uni_version_json").orElseThrow(), FunctionDescriptor.of(ValueLayout.ADDRESS));
+            pqc = lib.find("uni_pqc_json").map(s -> l.downcallHandle(s,
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS))).orElse(null);
         }
 
         String take(MemorySegment p) throws Throwable {

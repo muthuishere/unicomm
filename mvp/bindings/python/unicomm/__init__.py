@@ -24,7 +24,7 @@ __all__ = [
     "UniCommError", "PQRequiredError", "TLSHandshakeError", "CertUntrustedError",
     "TimeoutError", "BadInputError", "ConnectError", "HTTPError", "LibraryError",
 ]
-__version__ = "0.3.0"
+__version__ = "0.1.1"
 
 Policy = Literal["hybrid", "pq-required", "cnsa2", "classical"]
 HYBRID: Policy = "hybrid"  # default: X25519MLKEM768, X25519, secp256r1, secp384r1
