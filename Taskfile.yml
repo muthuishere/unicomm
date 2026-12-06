@@ -14,6 +14,22 @@ tasks:
       CGO_ENABLED: "0"
     cmds:
       - go run ./cmd/relaybench -out {{.TASKFILE_DIR}}/docs/relay-bench.md {{.CLI_ARGS}}
+  # unitunnel (pure Go, CGO off): e2e tests start the real unicomm-relay in tunnel mode (cargo build --release --bin unicomm-relay first).
+  unitunnel-test:
+    dir: mvp/tools/unitunnel
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go vet ./...
+      - go test ./e2e -count=1 -v
+  unitunnel-build-all:
+    dir: mvp/tools/unitunnel
+    cmds:
+      - sh scripts/build-all.sh
+  unitunnel-demo:
+    dir: mvp/tools/unitunnel
+    cmds:
+      - sh scripts/demo.sh
   build:
     dir: mvp
     cmds: [cargo build --release]
