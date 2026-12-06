@@ -960,6 +960,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
             "--stream-count" => sim.stream_count = Some(val("--stream-count")?.parse()?),
             "--stream-interval" => sim.stream_interval_ms = Some(val("--stream-interval")?.parse()?),
             "--no-generate" => sim.generate = Some(false),
+            "--simulate" => sim.simulate = true,
             "--chaos" => { if sim.chaos.is_none() { sim.chaos = Some(0.2); } }
             "--chaos-rate" => sim.chaos = Some(val("--chaos-rate")?.parse()?),
             "--http-backend" => sim.http_backend = Some(val("--http-backend")?),

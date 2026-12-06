@@ -36,6 +36,8 @@ pub struct SimOpts {
     pub replay: Option<String>,
     /// poll the config file and hot-reload on change (default on when a file is given)
     pub no_watch: bool,
+    /// ignore http mappings and backends in the config (serve generated / mock data only)
+    pub simulate: bool,
     pub admin: Option<String>,
     pub admin_tls: bool,
     pub policy: Option<Policy>,
@@ -73,6 +75,14 @@ pub fn effective(o: &SimOpts) -> Result<(FileCfg, Value)> {
         let mut hs: Vec<Value> = top.get("forwardHeaders").and_then(|v| v.as_array().cloned()).unwrap_or_default();
         for h in &o.forward_headers { hs.push(json!(h)); }
         top.insert("forwardHeaders".into(), Value::Array(hs));
+    }
+    let mut raw = raw;
+    if o.simulate {
+        // --simulate: ignore every http mapping and backend so a pulled OpenAPI config serves generated/mock data
+        if let Some(top) = raw.as_object_mut() {
+            top.remove("backend");
+            if let Some(ms) = top.get_mut("methods").and_then(|m| m.as_object_mut()) { for (_, m) in ms.iter_mut() { if let Some(mo) = m.as_object_mut() { mo.remove("http"); } } }
+        }
     }
     let cfg: FileCfg = serde_json::from_value(raw.clone()).map_err(|e| anyhow!("config: {e}"))?;
     Ok((cfg, raw))
