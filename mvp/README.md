@@ -95,6 +95,63 @@ cargo run --bin client
 cargo run --bin pqcurl -- https://localhost:8443/
 ```
 
+## unicomm-relay: the OwnShop relay data plane (ADR-0021)
+A Rust server that keeps a shop app reachable at `<name>.ownshopai.store` with no inbound port on the shop. It is the data plane of the relay in
+OwnShop `linkservice/API.md` section 3a, byte-for-byte the same wire protocol as the Go link service, so the pure-Go shop client works unchanged.
+Accounts, Postgres, the offline queue and cache (API.md 3b) and node-to-node routing stay in the Go link service, which sends visitor requests to this relay's forward leg.
+
+```
+visitor -> front (Cloudflare / link service) --HTTP, loopback or unix socket--> FORWARD LEG --yamux stream--> shop
+                                                                                    ^
+shop app --wss://HOST/v1/relay?name=<name>  (Bearer app key, ownshop-relay.v1)--> SHOP LEG (TLS = UniComm policy)
+```
+
+**Shop leg** (public). `GET /v1/relay?name=<name>` with `Authorization: Bearer <app key>` and `Sec-WebSocket-Protocol: ownshop-relay.v1`. Before the upgrade:
+`401 unauthorized`, `404 link_not_found`, `403 link_disabled` (Go error shape `{"error":{"code","message","request_id"}}`; with `--auth-url` the auth service's own status and body are passed straight through; an unreachable auth service is 503, never "allow"; `426` for a non-websocket request). After the upgrade the websocket's binary messages are one byte stream that carries a
+**yamux** session (hashicorp/yamux v0.1.2 default config on the wire). **The relay is the yamux client, the shop is the server.** A newer connection for the same name replaces
+the older one (the old one is closed; its teardown never evicts its successor). Keepalive: the relay sends a websocket Ping every 10 s and closes a link that was silent for 25 s (worst case about 30 s to notice, Go's 30 s ping plus 10 s write timeout is about 40 s) (the yamux crate sends no keepalive on an idle session, so this is what finds a vanished shop); it answers the shop's yamux keepalive pings.
+Drain: when the shop sends GoAway (Go `Stop()`) its in-flight requests finish and no new ones are sent to it; on SIGTERM the relay stops listening, waits up to `--drain-secs` for in-flight requests, then sends GoAway to every shop.
+
+**Forward leg** (loopback `127.0.0.1`/`::1` or `unix:/path` only; a public bind is refused). Any HTTP request with `X-Relay-Name: <name>` is checked, written to a new yamux stream as one HTTP/1.1 request, and the response is streamed back (never buffered).
+- **Allowlist** (port of Go `publicRoute`): `GET|HEAD /, /chat, /products, /style.css, /manifest.webmanifest, /sw.js, /icon-192.png, /icon-512.png, /api/me, /api/messages, /api/push/key, /img/{file}, /api/image/{id}`; `POST /api/signin, /api/signout, /api/send, /api/push/subscribe, /api/push/unsubscribe`. Everything else (including `/api/queue`, which the link service answers itself) is `404 {"error":"not_found"}` and never reaches the shop. Matching is on the raw path: any `%` in a file or image id is refused.
+- **Rewrite** (what the shop sees): `Host: <name>.<zone>`, `X-Forwarded-Host: <name>.<zone>`, `X-Forwarded-Proto: https`, `Connection: close`, `CF-Connecting-IP: <visitor>` (the value the front sent in `CF-Connecting-IP`, else the peer address; any visitor-supplied value is replaced). Stripped: hop-by-hop headers, `X-Relay-Name`, `X-Forwarded-For`, `Forwarded`, `X-Real-Ip`, `X-Links-Relay-Hop`, `X-Ownshop-Host`, `CF-Ray`, `Cdn-Loop`, `CF-Visitor`, `CF-IPCountry`. `X-Ownshop-Replay` is NOT stripped here: this leg is trusted, so the front must strip it from visitor requests and set it for queue replays (API.md 3b).
+- **Limits per shop** (flags in brackets): request body 1 MiB (`413`), response 10 MiB (declared length over the cap: `502`; streamed over the cap: the body is cut), 64 concurrent streams (the 65th is an immediate `503 {"error":"shop_busy"}`, not queued; the slot is held until the stream is gone), 3000 requests/min per shop and 300/min per visitor address (`429`; the per-address limit applies when the front sends `CF-Connecting-IP`), 30 s per request (headers and body).
+- **Offline:** no live session `=>` `503 {"error":"shop_offline",...}` with `X-Relay-Offline: 1`, `Retry-After: 30` and `X-Relay-Reason` (no_session, open_failed, stream_error, timeout). If the shop dropped less than 2 minutes ago (or is draining), the request first waits up to 15 s for it to redial (node-wide cap 256 waiting). A stream that fails before response headers is also `shop_offline` so the link service can run its 3b queue.
+- `GET /up` is `200 ok`, `GET /metrics` is Prometheus text (without `X-Relay-Name`). Metrics: `unicomm_relay_sessions`, `_sessions_total`, `_sessions_replaced_total`, `_streams`, `_held_requests`, `_holds_total`, `_requests_total{outcome}`, `_refused_total{status}`, `_added_latency_seconds` (histogram: request received -> handed to the yamux stream), `_request_duration_seconds`, `_tls_handshakes_total{group,pq}`.
+
+**TLS:** the shop leg uses the same code as every UniComm listener (`server::server_config_with`, ADR-0020): `--policy hybrid` (default; X25519MLKEM768 first, classical clients accepted, counted and logged as not post-quantum) or `--policy pq-required` (classical shops refused). ALPN is `http/1.1` only (a websocket cannot upgrade over h2). Certificates: `--cert F --key F`, or `--cert-dir D` for the local dev PKI. `--plain` serves ws:// and refuses non-loopback binds (ADR-0010).
+
+### Run
+```sh
+cargo build --release --bin unicomm-relay
+# production shape: TLS on the shop leg, key check by the link service, forward leg on a unix socket
+unicomm-relay --listen 0.0.0.0:8443 --cert fullchain.pem --key key.pem --policy hybrid \
+              --auth-url https://linksapi.internal/v1/relay-auth --forward-listen unix:/run/relay.sock
+# local / tests: ws:// on loopback, ports picked by the OS, keys from a file {"rosa":"<app key>"}
+unicomm-relay --plain --listen 127.0.0.1:0 --forward-listen 127.0.0.1:0 --keys-file keys.json
+```
+Startup prints one JSON line on stdout (tools read the bound addresses from it):
+`{"event":"ready","service":"unicomm-relay","shop":"127.0.0.1:51999","scheme":"ws","policy":"hybrid","forward":"127.0.0.1:52000","zone":"ownshopai.store","ts":...}`,
+then one JSON line per event (`shop_connected`, `shop_closed`, `shop_revoked`, `draining`). Flags (`unicomm-relay --help`): `--listen`, `--plain`, `--policy`, `--cert`, `--key`, `--cert-dir`, `--forward-listen`, `--auth-url`, `--auth-ca`, `--keys-file`, `--zone`, `--hold-secs`, `--dropped-window-secs`, `--max-streams`, `--per-minute`, `--ip-per-minute`, `--request-secs`, `--max-request-body`, `--max-response-body`, `--max-held`, `--ping-secs`, `--idle-secs`, `--recheck-secs`, `--drain-secs`.
+`--auth-url` POSTs `{"name","key"}` (200 allows; any other status refuses the dial with that status) and re-checks every live session every `--recheck-secs` (default 300 s, like the Go server); a refusal closes the session.
+
+### How it stays fast
+One yamux driver task per shop session owns the connection; a request costs one channel hop to open a stream, then hyper's HTTP/1.1 codec writes the request straight onto it and the response body is passed through frame by frame (no buffering, no copy of the body in the relay besides the websocket framing). TCP_NODELAY on every socket. Each flush is one websocket message (yamux header and payload travel together). Yamux windows start at the 256 KiB wire default and auto-tune to the bandwidth-delay product: the connection cap is 96 streams x 256 KiB + 8 MiB of growth budget (the yamux crate only grows a window into cap - streams x 256 KiB, so a cap with no headroom silently pins every stream at 256 KiB); data frames are 64 KiB, and a websocket message may be up to 8.3 MiB because hashicorp writes a frame as big as the window. Over a 40 ms RTT link (injected in `big_response_speeds_up_over_a_slow_link_window_autotune`) an 8 MiB response takes 0.31 s (26 MiB/s) instead of 1.52 s (5.3 MiB/s) with the fixed window.
+**Measured** (release build, this machine, loopback, kept-alive connections, instant shop, 4000 to 16000 requests; `cargo test --release --test relay_it relay_hop_latency -- --nocapture`), what the relay hop adds over the same response served directly by hyper:
+| shop leg | visitors | added p50 | added p99 |
+|---|---|---|---|
+| ws:// | 1 (sequential) | 42 us | 41 us |
+| wss, hybrid policy (X25519MLKEM768) | 1 (sequential) | 48 us | 62 us |
+| wss, hybrid policy | 16 concurrent | 117 us | 179 us |
+
+The budget is 1 ms p99; the relay's own `added_latency` histogram reads p50 <= 50 us, p99 <= 100 us. These are loopback figures, not WAN. An 8 MiB response streams through at roughly 650 to 700 MiB/s on loopback.
+**Idle sessions** (the real binary, `idle_sessions_footprint`): 10,000 shop sessions use 151 MiB resident over ws:// (14 KiB each) and 229 MiB over wss with the hybrid policy (22 KiB each), and a request still reaches one of them through the full set.
+
+### Tests
+- `cargo test`: unit tests (allowlist table, GoAway frame filter across every chunk boundary, histogram, auth) and `tests/relay_it.rs` (27 tests plus 1 ignored footprint test, a Rust fake shop speaking yamux server over a websocket): header rewrite, allowlist, pre-upgrade 401/403/404/426, auth-url passthrough and re-check, replace-on-reconnect, hold-then-serve and hold-expiry, the 65th request, rate limits, size limits, 8 MiB both ways, request time limit, visitor abort frees the slot, shop GoAway and relay shutdown drain, dead-shop detection, 600 concurrent requests, unix socket, window auto-tune over a 40 ms-RTT link, TLS hybrid and pq-required (the negotiated group is checked), explicit `--cert/--key`, /up and /metrics.
+- **Interop with the real Go shop client** (the pure-Go `relay` package on hashicorp/yamux v0.1.2 + coder/websocket) was run against this binary: round trip with header rewrite, a 1.5 s handler (the relay does not half-close the stream, so Go does not cancel it), 8 MiB response and 1 MiB upload, 14 s with `PingInterval: 1s` and no reconnect, `Stop()` with a request in flight (real GoAway; the request completes, new ones get 503), 401/404 refusals, replace-on-reconnect, `Kick()` redial held and served. All pass over ws:// AND over wss with the hybrid policy (the Go client negotiated X25519MLKEM768; the relay's `/metrics` shows `pq="true"`). Without the GoAway filter the Stop test fails (503), which is why the filter exists (ADR-0021). The Go harness is not committed (the conformance work owns Go interop); it lives at `/private/tmp/claude-501/s/445674478601/scratchpad/gointerop/` (run: `RELAY_BIN=<path to unicomm-relay> [RELAY_TLS=1] GOFLAGS=-mod=mod GOPROXY=off go test -v ./...`).
+- Footprint (ignored by default): `ulimit -n 40000; RELAY_IDLE_N=10000 [RELAY_IDLE_TLS=1] cargo test --release --test relay_it idle_sessions_footprint -- --ignored --nocapture`.
+
 ## Verified 2026-12-03
 ```
 plain      http GET / ws echo                     PASS  key_exchange=none
