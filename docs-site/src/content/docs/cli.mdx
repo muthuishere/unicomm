@@ -1,30 +1,33 @@
 ---
 title: "CLI"
-description: "The binaries: pq-mvp, pqcurl, unicomm, unicomm-relay, and the Go tools unicerts and relaytest."
+description: "One binary, unicomm, with subcommands (curl, server, cert, proxy, relay, update, check, cbom, pqc, sign), and the Go tools unicerts and relaytest."
 ---
 import { Aside } from '@astrojs/starlight/components';
 
-Built by `cargo build --release` in `mvp/` (the Go tools are separate).
+Built by `cargo build --release` in `mvp/` (the Go tools are separate). Since v0.1.2 the release ships one binary, `unicomm`; the old names (`pq-mvp`, `pqcurl`, `unicomm-relay`) are now subcommands.
 
-| Binary | Does |
+| Subcommand | Does |
 |---|---|
-| `pq-mvp` | demo and public server: HTTPS, WSS, HTTP/3 on several policies, a UI at `/ui`, a loopback-only local console. `--public` serves the dashboard with a real certificate (`--cert`, `--key`, `--domain`) |
-| `pqcurl` | curl-like client that always prints `key_exchange` and `post_quantum`. Flags: `--policy`, `--require-pq`, `--classical`, `--http3`, `-d`, `--cacert`, `-v` |
-| `unicomm` | local CA and certificates, trust install, encrypted bundles, `doctor`, `cbom`, `sign`, `agent` (instructions for AI agents). v0.1.1 adds `serve`, `connect`, `check` (see their pages) |
-| `unicomm-relay` | the relay data plane (ADR-0021). Flags include `--listen`, `--policy`, `--cert`, `--key`, `--forward-listen`, `--auth-url`, `--keys-file`, `--drain-secs` |
+| `unicomm server` | (was `pq-mvp`) demo and public server: HTTPS, WSS, HTTP/3 on several policies, a UI at `/ui`, a loopback-only local console. `--demo` (alias of `--demo-insecure`), `--public` serves the dashboard with a real certificate (`--cert`, `--key`, `--domain`) |
+| `unicomm curl` | (was `pqcurl`) curl-like client that always prints `key_exchange` and `post_quantum`. Flags: `--policy`, `--require-pq`, `--classical`, `--http3`, `-d`, `--cacert`, `-v` |
+| `unicomm cert` | local CA, certificates and trust: `setup` (CA + localhost cert + OS/browser trust), `status`, `remove`, `issue`, `list`, `rotate`, `export`, `import`. `ca`, `trust` and `bundle` remain as hidden aliases |
+| `unicomm proxy` | API to API: wrap a local port in PQ TLS, or reach a PQ API from a plain local port (see the API to API page). `serve` and `connect` remain as aliases |
+| `unicomm relay` | (was `unicomm-relay`) the relay data plane (ADR-0021), including `relay tokens`. Flags include `--listen`, `--policy`, `--cert`, `--key`, `--forward-listen`, `--auth-url`, `--keys-file`, `--drain-secs` |
+| `unicomm update` | self-update from GitHub Releases, SHA256-verified |
+| `unicomm check`, `cbom`, `pqc`, `sign`, `doctor`, `agent` | validator, crypto inventory, PQ primitives on files, ML-DSA-87 signatures, health check, instructions for AI agents |
 | `unicerts` (Go) | local CA and trust: `setup`, `remove`, `status`. Stores under `~/data/unicerts/` |
 | `client`, `pqbench` | the server test matrix; the handshake benchmark |
 
 ```sh
-unicomm ca init
+unicomm cert setup --no-trust     # or: unicomm cert setup (also trusts the CA; sudo/UAC)
 unicomm cert issue localhost 127.0.0.1 ::1 --out ./certs
-unicomm trust install --dry-run        # prints what would change; trust install needs sudo/UAC
+unicomm --dry-run cert setup           # prints what would change; setup needs sudo/UAC for the trust store
 unicomm cbom --scan localhost:8443
 unicomm sign keygen && unicomm sign sign release.tar && unicomm sign verify release.tar   # ML-DSA-87 detached signature
 unicomm doctor
 ```
 
-<Aside type="caution">`unicomm trust install` changes your OS trust store. Use `--dry-run` first, and never print key files.</Aside>
+<Aside type="caution">`unicomm cert setup` changes your OS trust store. Use `--dry-run` first, and never print key files.</Aside>
 
-Pqcurl exit codes: 0 ok (check `post_quantum`), 1 error or handshake refused, 2 usage, 3 connected but the result does not meet a PQ policy.
-A known issue: `unicomm bundle import --out` verifies the chain only for the name `localhost`; `unicerts` does not have this problem.
+`unicomm curl` exit codes: 0 ok (check `post_quantum`), 1 error or handshake refused, 2 usage, 3 connected but the result does not meet a PQ policy.
+A known issue: `unicomm cert import --out` verifies the chain only for the name `localhost`; `unicerts` does not have this problem.

@@ -35,9 +35,9 @@ Requires Rust (stable). The full check also needs Go, Python 3, Node 24, .NET 10
 ```sh
 cd mvp
 cargo build --release
-./target/release/pq-mvp --demo-insecure          # :8443 hybrid, :8446 pq-required, :8445 cnsa2 (with --profile cnsa2), :8444 classical and :8088 plain demo ports
-./target/release/pqcurl https://localhost:8443/  # curl-like client; reports whether the session is post-quantum
-./target/release/pqcurl --http3 https://localhost:8443/
+./target/release/unicomm server --demo-insecure          # :8443 hybrid, :8446 pq-required, :8445 cnsa2 (with --profile cnsa2), :8444 classical and :8088 plain demo ports
+./target/release/unicomm curl https://localhost:8443/  # curl-like client; reports whether the session is post-quantum
+./target/release/unicomm curl --http3 https://localhost:8443/
 ./bindings/test-all.sh                           # all five bindings against the running server
 ./target/unicerts setup                        # one step: trust local https in the OS and every browser (unicerts remove undoes it)
 ```
