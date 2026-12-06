@@ -66,7 +66,7 @@ external review.
 | C ABI | `uni_pqc_json(op_json, &out)` in `mvp/include/unicomm.h`; additive, ABI stays 2. JSON in, JSON out, base64 values; ops `algorithms keygen encapsulate decapsulate sign verify aead_seal aead_open box_seal box_open`; errors `BAD_INPUT BAD_KEY AUTH_FAILED CRYPTO` |
 | Go, Python, TypeScript, C#, Java | typed wrappers, table in `mvp/bindings/README.md`, one smoke test each |
 | CLI | `unicomm pqc keygen|encrypt|decrypt|sign|verify` (files are text: a header line `unicomm-pqc v1 <alg> <kind>` and one base64 line; key files are 0600; `-` is stdin/stdout) |
-| Browser playground | `GET /playground` on `pq-mvp` (see below) |
+| Browser playground | `GET /playground` on `unicomm server` (see below) |
 
 ```sh
 unicomm pqc keygen --alg ml-kem-1024+x25519 --out me          # me.pub, me.key

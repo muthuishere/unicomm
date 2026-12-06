@@ -4,15 +4,15 @@ description: "One binary, unicomm, with subcommands (curl, server, cert, proxy, 
 ---
 import { Aside } from '@astrojs/starlight/components';
 
-Built by `cargo build --release` in `mvp/` (the Go tools are separate). Since v0.1.2 the release ships one binary, `unicomm`; the old names (`pq-mvp`, `pqcurl`, `unicomm-relay`) are now subcommands.
+Built by `cargo build --release` in `mvp/` (the Go tools are separate). Since v0.1.2 the release ships one binary, `unicomm`; everything is a subcommand.
 
 | Subcommand | Does |
 |---|---|
-| `unicomm server` | (was `pq-mvp`) demo and public server: HTTPS, WSS, HTTP/3 on several policies, a UI at `/ui`, a loopback-only local console. `--demo` (alias of `--demo-insecure`), `--public` serves the dashboard with a real certificate (`--cert`, `--key`, `--domain`) |
-| `unicomm curl` | (was `pqcurl`) curl-like client that always prints `key_exchange` and `post_quantum`. Flags: `--policy`, `--require-pq`, `--classical`, `--http3`, `-d`, `--cacert`, `-v` |
+| `unicomm server` | demo and public server: HTTPS, WSS, HTTP/3 on several policies, a UI at `/ui`, a loopback-only local console. `--demo` (alias of `--demo-insecure`), `--public` serves the dashboard with a real certificate (`--cert`, `--key`, `--domain`) |
+| `unicomm curl` | curl-like client that always prints `key_exchange` and `post_quantum`. Flags: `--policy`, `--require-pq`, `--classical`, `--http3`, `-d`, `--cacert`, `-v` |
 | `unicomm cert` | local CA, certificates and trust: `setup` (CA + localhost cert + OS/browser trust), `status`, `remove`, `issue`, `list`, `rotate`, `export`, `import`. `ca`, `trust` and `bundle` remain as hidden aliases |
 | `unicomm proxy` | API to API: wrap a local port in PQ TLS, or reach a PQ API from a plain local port (see the API to API page). `serve` and `connect` remain as aliases |
-| `unicomm relay` | (was `unicomm-relay`) the relay data plane (ADR-0021), including `relay tokens`. Flags include `--listen`, `--policy`, `--cert`, `--key`, `--forward-listen`, `--auth-url`, `--keys-file`, `--drain-secs` |
+| `unicomm relay` | the relay data plane (ADR-0021), including `relay tokens`. Flags include `--listen`, `--policy`, `--cert`, `--key`, `--forward-listen`, `--auth-url`, `--keys-file`, `--drain-secs` |
 | `unicomm update` | self-update from GitHub Releases, SHA256-verified |
 | `unicomm check`, `cbom`, `pqc`, `sign`, `doctor`, `agent` | validator, crypto inventory, PQ primitives on files, ML-DSA-87 signatures, health check, instructions for AI agents |
 | `unicerts` (Go) | local CA and trust: `setup`, `remove`, `status`. Stores under `~/data/unicerts/` |
