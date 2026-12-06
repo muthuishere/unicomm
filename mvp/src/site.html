@@ -5,9 +5,9 @@
 <meta name="description" content="UniComm: post-quantum TLS (ML-KEM) for HTTPS, WSS and HTTP/3. Check your site, run requests, compare policies. Prototype, not audited.">
 <script>try{var t=localStorage.getItem("uc-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 <style>
-:root{--bg:#101413;--surface:#141a18;--surface2:#1a2220;--line:#26302c;--fg:#e7ece9;--mut:#93a19a;--ok:#5cc49c;--warn:#d9b45a;--bad:#e5787a;--acc:#5cc49c;--accfg:#08130f;--code:#0d1110;--glow:rgba(92,196,156,.10);--r:10px}
-@media(prefers-color-scheme:light){:root:not([data-theme=dark]){--bg:#ffffff;--surface:#ffffff;--surface2:#f4f6f5;--line:#e3e6e4;--fg:#1a1d1b;--mut:#545b57;--ok:#17614a;--warn:#8a5a00;--bad:#b3261e;--acc:#17614a;--accfg:#ffffff;--code:#f6f8f7;--glow:rgba(23,97,74,.07)}}
-:root[data-theme=light]{--bg:#ffffff;--surface:#ffffff;--surface2:#f4f6f5;--line:#e3e6e4;--fg:#1a1d1b;--mut:#545b57;--ok:#17614a;--warn:#8a5a00;--bad:#b3261e;--acc:#17614a;--accfg:#ffffff;--code:#f6f8f7;--glow:rgba(23,97,74,.07)}
+:root{--bg:#0b0c0e;--surface:#111316;--surface2:#181b20;--line:#262a31;--fg:#ececef;--mut:#9ba1ab;--ok:#3fb27f;--warn:#d6a243;--bad:#e5484d;--acc:#4f8cff;--accfg:#ffffff;--code:#0d0f12;--glow:rgba(79,140,255,.12);--r:10px}
+@media(prefers-color-scheme:light){:root:not([data-theme=dark]){--bg:#ffffff;--surface:#ffffff;--surface2:#f5f6f8;--line:#e4e6ea;--fg:#16181d;--mut:#5b616b;--ok:#1a7f52;--warn:#8a5a00;--bad:#c62a2f;--acc:#2563eb;--accfg:#ffffff;--code:#f7f8fa;--glow:rgba(37,99,235,.08)}}
+:root[data-theme=light]{--bg:#ffffff;--surface:#ffffff;--surface2:#f5f6f8;--line:#e4e6ea;--fg:#16181d;--mut:#5b616b;--ok:#1a7f52;--warn:#8a5a00;--bad:#c62a2f;--acc:#2563eb;--accfg:#ffffff;--code:#f7f8fa;--glow:rgba(37,99,235,.08)}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
 body{margin:0;font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);display:flex;min-height:100vh}
@@ -84,7 +84,7 @@ code,pre,.mono{font-size:12.5px}pre{line-height:1.6}
 .card{border-radius:10px}section.on{animation:none}
 nav a[aria-current=page]{box-shadow:inset 2px 0 0 var(--acc);background:var(--glow)}
 .policyhelp{color:var(--mut);font-size:13px;margin:-2px 0 8px}
-.tk-k{color:#c792ea}.tk-s{color:#a5d6a7}.tk-c{color:#7f8c87;font-style:italic}.tk-n{color:#f2b880}.tk-f{color:#82aaff}.tk-p{color:#5cc49c}
+.tk-k{color:#c792ea}.tk-s{color:#a5d6a7}.tk-c{color:#7f8c87;font-style:italic}.tk-n{color:#f2b880}.tk-f{color:#82aaff}.tk-p{color:#7aa7ff}
 :root[data-theme=light] .tk-k{color:#7c3aad}:root[data-theme=light] .tk-s{color:#1b7f3b}:root[data-theme=light] .tk-c{color:#6b746f}:root[data-theme=light] .tk-n{color:#a3520d}:root[data-theme=light] .tk-f{color:#1f5fbf}:root[data-theme=light] .tk-p{color:#17614a}
 @media(prefers-color-scheme:light){:root:not([data-theme=dark]) .tk-k{color:#7c3aad}:root:not([data-theme=dark]) .tk-s{color:#1b7f3b}:root:not([data-theme=dark]) .tk-c{color:#6b746f}:root:not([data-theme=dark]) .tk-n{color:#a3520d}:root:not([data-theme=dark]) .tk-f{color:#1f5fbf}:root:not([data-theme=dark]) .tk-p{color:#17614a}}
 </style></head><body>
@@ -660,9 +660,19 @@ function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g
 function hi(src){const out=[];const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#(?![!\[{])[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b\d[\d_.]*\b)|([A-Za-z_]\w*)(\s*\()?|([\s\S])/g;let m;
  while((m=re.exec(src))){if(m[1])out.push('<span class="tk-c">'+esc(m[1])+'</span>');else if(m[2])out.push('<span class="tk-s">'+esc(m[2])+'</span>');else if(m[3])out.push('<span class="tk-n">'+m[3]+'</span>');else if(m[4]){out.push(KW.has(m[4])?'<span class="tk-k">'+m[4]+'</span>':m[5]?'<span class="tk-f">'+m[4]+'</span>':m[4]);if(m[5])out.push(esc(m[5]))}else out.push(esc(m[6]))}return out.join("")}
 function shell(src){return src.split("\n").map(l=>{const i=l.search(/\s#\s/);const code=i>=0?l.slice(0,i):l,com=i>=0?l.slice(i):"";const t=esc(code).replace(/^(\s*)([\w./-]+)/,'$1<span class="tk-p">$2</span>').replace(/(\s)(--?[\w-]+)/g,'$1<span class="tk-k">$2</span>');return t+(com?'<span class="tk-c">'+esc(com)+'</span>':"")}).join("\n")}
-let busy=false;function run(){if(busy)return;busy=true;document.querySelectorAll("pre").forEach(p=>{const btn=p.querySelector(".copy");const txt=[...p.childNodes].filter(n=>n!==btn).map(n=>n.textContent).join("");if(!txt.trim()||p.dataset.hl===txt)return;
+let busy=false;function run(){if(busy)return;busy=true;document.querySelectorAll("pre").forEach(p=>{const btn=p.querySelector(".copy");const txt=[...p.childNodes].filter(n=>n!==btn).map(n=>n.textContent).join("");if(!txt.trim()||p.dataset.hl===txt||p.querySelector("[id]"))return;
  const first=txt.trim().split("\n")[0];const isShell=/^(mkdir|curl|tar|git|cd|export|cargo|go |npm|pip|python3?|node|dotnet|java |unicomm|pqcurl|openssl|docker|\.\/|\/opt|\/usr)/.test(first);
  p.innerHTML=isShell?shell(txt):hi(txt);if(btn)p.appendChild(btn);p.dataset.hl=txt});busy=false}
 window.__hl=run;run();let t;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(run,30)}).observe(document.body,{childList:true,subtree:true,characterData:true});
+})();
+</script><script>
+(function(){
+// Enter submits: any text input / select in a card triggers that card's primary button
+document.addEventListener("keydown",e=>{if(e.key!=="Enter"||e.isComposing)return;const el=e.target;if(!el.matches||!el.matches("input.in,input[type=text],input[type=url],input:not([type]),select"))return;
+ if(el.closest("#chat")||el.closest("#webrtc"))return;const box=el.closest(".card,form,section");const b=box&&box.querySelector("button.run:not(.sec)");if(b){e.preventDefault();b.click()}});
+// keep the CLI equivalent in sync while typing
+function ck(){const u=document.getElementById("ck-url"),p=document.getElementById("ck-pol"),c=document.getElementById("ck-cli");if(!u||!c)return;let v=u.value.trim()||"https://example.com";if(!/^[a-z]+:\/\//i.test(v))v="https://"+v;
+ c.textContent="unicomm check "+v+(p&&p.value==="pq-required"?" --policy pq-required":"")}
+document.addEventListener("input",e=>{if(e.target.id==="ck-url")ck()});document.addEventListener("change",e=>{if(e.target.id==="ck-pol")ck()});setTimeout(ck,100);
 })();
 </script></body></html>
