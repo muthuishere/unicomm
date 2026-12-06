@@ -4,7 +4,7 @@ description: "HTTPS, HTTP/3, WSS, SSE and streaming, the relay and the tunnel: w
 ---
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-All of these use the same TLS code and the same policy. Ports of the demo server (`pq-mvp`):
+All of these use the same TLS code and the same policy. Ports of the demo server (`unicomm server`):
 
 | Port | Protocols | Policy | Default |
 |---|---|---|---|
@@ -48,7 +48,7 @@ UniComm.builder().http3(true).build().get("https://localhost:8443/");
 </TabItem>
 <TabItem label="CLI">
 ```sh
-pqcurl --http3 https://localhost:8443/
+unicomm curl --http3 https://localhost:8443/
 ```
 </TabItem>
 </Tabs>
@@ -59,12 +59,12 @@ HTTP/3 needs UDP reachable on the port. If a browser shows `ERR_INVALID_HTTP_RES
 
 ## WSS
 
-The server upgrades `/ws` on the TLS listeners. `pqcurl wss://localhost:8443/ws -d hello` sends one message and prints the key exchange. The
+The server upgrades `/ws` on the TLS listeners. `unicomm curl wss://localhost:8443/ws -d hello` sends one message and prints the key exchange. The
 interop matrix covers WSS on every policy.
 
 ## SSE and streaming
 
-The public demo server (`pq-mvp --public`, the code behind [muthuishere.website](https://muthuishere.website)) serves these routes through the same router on HTTP/1.1,
+The public demo server (`unicomm server --public`, the code behind [muthuishere.website](https://muthuishere.website)) serves these routes through the same router on HTTP/1.1,
 HTTP/2 and HTTP/3: `/sse` (server-sent events), `/stream` (chunked), `/download`, `/upload` (POST), `/media/{name}` (HTTP Range), `/ws`,
 `/room/{name}` (chat and WebRTC signaling rooms), `/metrics` and `/site.json`. Open the dashboard to try each one and see which key exchange your
 browser used. Source: `mvp/src/server.rs`.

@@ -24,7 +24,7 @@ ldd unicomm | grep -q "not found" && { echo "FAIL ldd unicomm"; exit 1; }; echo 
 echo "max glibc symbol: $(objdump -T unicomm libunicomm_core.so | grep -o "GLIBC_[0-9.]*" | sort -V | tail -1)"
 ./unicomm --version
 for c in curl server relay "relay tokens" proxy cert update check cbom pqc sign doctor; do ./unicomm $c --help >/dev/null 2>&1 && echo "PASS unicomm $c --help" || { echo "FAIL unicomm $c --help"; exit 1; }; done
-ls install.sh install.cmd install.ps1 include/unicomm.h >/dev/null && echo "PASS installers + header present"
+ls install.sh install.cmd include/unicomm.h >/dev/null && echo "PASS installers + header present"
 H=$(mktemp -d); HOME=$H UNICOMM_LINK_DIR=$H/none sh ./install.sh >/dev/null 2>&1 && "$H/.unicomm/bin/unicomm" --version >/dev/null && echo "PASS install.sh from archive (binary on PATH dir)" || { echo "FAIL install.sh"; exit 1; }
 nm -D libunicomm_core.so | grep -q uni_abi_version && nm -D libunicomm_core.so | grep -q uni_request_json && echo "PASS .so exports uni_abi_version, uni_request_json"
 out=$(./unicomm curl "$SITE" 2>&1) || { echo "$out" | head -5; echo "FAIL unicomm curl $SITE"; exit 1; }

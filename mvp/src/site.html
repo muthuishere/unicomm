@@ -117,7 +117,7 @@ details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;co
 
 <div id="get" style="scroll-margin-top:16px"></div>
 <h3 style="margin-top:28px">Get UniComm</h3>
-<p class="lead">Pick your language, OS and policy. You get the install command, a minimal program that calls <b>this site</b> (<code class="hostn"></code>), and the output to expect. Release <code>v0.1.1</code>: <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.1">github.com/muthuishere/unicomm/releases/tag/v0.1.1</a>.</p>
+<p class="lead">Pick your language, OS and policy. You get the install command, a minimal program that calls <b>this site</b> (<code class="hostn"></code>), and the output to expect. Release <code>v0.1.2</code>: <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.2">github.com/muthuishere/unicomm/releases/tag/v0.1.2</a>.</p>
 <div class="card">
 <fieldset><legend>Language</legend><div class="seg" id="pk-lang" role="radiogroup"></div></fieldset>
 <fieldset><legend>Operating system</legend><div class="seg" id="pk-os"></div></fieldset>
@@ -128,7 +128,7 @@ details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;co
 <div class="cards3">
 <div class="card"><h4 style="margin:0">Check your site or API</h4><p>Paste a URL: get a quantum-readiness verdict, a score and what to fix first.</p><a class="run" href="#tools/check">Open the checker</a></div>
 <div class="card"><h4 style="margin:0">PQ crypto playground</h4><p>Hands-on with the primitives: <b>ML-KEM</b> (FIPS 203) agrees a shared secret that a quantum computer cannot recover from a recording; <b>ML-DSA</b> (FIPS 204) signs and verifies with post-quantum signatures; <b>AES-256-GCM</b> then encrypts the data with that secret, and stays strong against quantum attack at 256 bits.</p><a class="run" href="/playground">Open the playground</a></div>
-<div class="card"><h4 style="margin:0">API-to-API <span class="pill mut">v0.1.1</span></h4><p>Put <code>unicomm serve</code> in front of an API and <code>unicomm connect</code> in front of a client. No code changes.</p><a class="run" href="#api-to-api">See how</a></div>
+<div class="card"><h4 style="margin:0">API-to-API <span class="pill mut">v0.1.2</span></h4><p>Put <code>unicomm proxy 8080</code> in front of an API and <code>unicomm proxy https://api:8446</code> in front of a client. No code changes.</p><a class="run" href="#api-to-api">See how</a></div>
 </div>
 <p class="note">Everything on this page is honest about its limits: the key exchange is post-quantum, the Let's Encrypt certificate signature is still classical. See <a href="#limits">Limits &amp; honesty</a>.</p>
 </section>
@@ -136,7 +136,7 @@ details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;co
 <section id="tools"><h2>Tools</h2><p class="lead">Web versions of the UniComm CLIs, so anyone can test any site or API from a browser. Every tool runs on this server (public targets only: https/wss, public IPs). Each has a deep link and a shareable URL.</p>
 <div class="cards3">
 <div class="card"><h4 style="margin:0">Site / API checker</h4><p>Quantum-readiness verdict, 0-100 score, pass/warn/fail table and prioritized fixes. CLI: <code>unicomm check URL</code>.</p><a class="run" href="#tools/check">Open</a></div>
-<div class="card"><h4 style="margin:0">Request runner</h4><p>pqcurl in the browser: method, headers, body, policy, h1/h2/h3/ws. Shows key exchange, certificate and timings.</p><a class="run" href="#tools/request">Open</a></div>
+<div class="card"><h4 style="margin:0">Request runner</h4><p>unicomm curl in the browser: method, headers, body, policy, h1/h2/h3/ws. Shows key exchange, certificate and timings.</p><a class="run" href="#tools/request">Open</a></div>
 <div class="card"><h4 style="margin:0">Policy compare</h4><p>One URL under hybrid, pq-required, cnsa2, classical and HTTP/3, side by side.</p><a class="run" href="#tools/compare">Open</a></div>
 <div class="card"><h4 style="margin:0">CBOM / CNSA 2.0</h4><p>Cryptographic inventory of an endpoint against CNSA 2.0. CLI: <code>unicomm cbom --scan</code>.</p><a class="run" href="#tools/cbom">Open</a></div>
 <div class="card"><h4 style="margin:0">Your own browser</h4><p>Seven live connections from this browser to this server, with what each negotiated.</p><a class="run" href="#tools/browser">Open</a></div>
@@ -148,11 +148,11 @@ details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;co
 <div class="f"><label for="ck-pol">Client policy</label><select id="ck-pol"><option value="hybrid">hybrid</option><option value="pq-required">pq-required</option></select></div>
 <div><button class="run" id="ck-go" type="button">Check</button></div></div>
 <div class="chips" data-chips="ck-url" data-run="ck-go"></div>
-<div class="note">CLI equivalent <span class="pill mut">v0.1.1</span></div><pre><code id="ck-cli">unicomm check https://example.com</code></pre>
+<div class="note">CLI equivalent <span class="pill mut">v0.1.2</span></div><pre><code id="ck-cli">unicomm check https://example.com</code></pre>
 <button class="btn2" type="button" data-share="ck">Copy share link</button></div>
 <div id="ck-out" aria-live="polite"></div></section>
 
-<section id="tools-request"><h2>Request runner <span class="pill mut">pqcurl in the browser</span></h2><p class="lead">Send one request from this server to any public https/wss URL under a TLS policy and see the key exchange, certificate and timings.</p>
+<section id="tools-request"><h2>Request runner <span class="pill mut">unicomm curl in the browser</span></h2><p class="lead">Send one request from this server to any public https/wss URL under a TLS policy and see the key exchange, certificate and timings.</p>
 <div class="card"><div class="row"><div class="f" style="flex:3"><label for="rq-url">URL</label><input id="rq-url" class="in" style="width:100%" placeholder="https://example.com/" autocomplete="off" inputmode="url"></div>
 <div style="min-width:100px"><label for="rq-method">Method</label><select id="rq-method"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option><option>HEAD</option></select></div>
 <div><label for="rq-pol">Policy</label><select id="rq-pol"><option>hybrid</option><option>pq-required</option><option>cnsa2</option><option>classical</option></select></div>
@@ -178,7 +178,7 @@ details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;co
 <p class="lead">Each row opens a real connection from your browser to this server and shows what was negotiated.</p>
 <p><button class="run" onclick="runAll()">Run all tests</button></p>
 <div class="card tw"><table><thead><tr><th scope="col">Test</th><th scope="col">Endpoint</th><th scope="col">Result</th><th scope="col" class="tip" title="Key exchange = how the two sides agree on a secret key for this connection. X25519MLKEM768 is hybrid: classical X25519 plus post-quantum ML-KEM-768, so recorded traffic stays safe even against a future quantum computer. X25519 alone is classical only. MLKEM1024 is the CNSA 2.0 level.">Key exchange</th><th scope="col" class="tip" title="Protocol = what the page spoke on the wire: HTTP/3 (over QUIC, UDP), HTTP/2 or HTTP/1.1 (over TCP), or WebSocket over TLS for a live two-way connection.">Protocol</th></tr></thead><tbody id="tests"></tbody></table></div>
-<p class="note">HTTP/3: browsers start on TCP and switch to QUIC only after the server advertises <code>Alt-Svc: h3</code>, so the HTTP/3 row retries a few times. If UDP 443 is blocked on your network it stays on HTTP/2. cnsa2 (:8445) is expected to fail in a browser: no browser offers ML-KEM-1024, and its ML-DSA-87 certificate comes from our own CA. Use <code>pqcurl</code> for that one.</p></section>
+<p class="note">HTTP/3: browsers start on TCP and switch to QUIC only after the server advertises <code>Alt-Svc: h3</code>, so the HTTP/3 row retries a few times. If UDP 443 is blocked on your network it stays on HTTP/2. cnsa2 (:8445) is expected to fail in a browser: no browser offers ML-KEM-1024, and its ML-DSA-87 certificate comes from our own CA. Use <code>unicomm curl</code> for that one.</p></section>
 
 <section id="streaming"><h2>Streaming lab</h2>
 <p class="lead">Every stream below runs over this page's own connection (HTTP/2 or HTTP/3, whichever your browser picked) and reports the key exchange it is travelling on.</p>
@@ -212,21 +212,21 @@ details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;co
 <div class="row"><div class="f" style="flex:3"><label for="rtc-msg">Peer-to-peer message</label><input id="rtc-msg" class="in" placeholder="peer-to-peer message" style="width:100%" onkeydown="if(event.key==='Enter')rtcSend()"></div><div><button class="run" onclick="rtcSend()">Send P2P</button></div></div><pre id="rtc-log" style="max-height:160px">–</pre>
 <p class="note">Open the share link on a second device: <code id="rtc-link"></code></p></div>
 <p class="note"><b>Honest note:</b> the media and data channel are encrypted by the browsers' own DTLS-SRTP, which is negotiated peer to peer and not post-quantum in today's browsers. What UniComm protects here is the signaling path. NAT traversal uses a public STUN server; there is no TURN relay, so some strict networks won't connect.</p></section>
-<section id="api-to-api"><h2>API-to-API <span class="pill mut">v0.1.1</span></h2>
-<p class="lead">Make service-to-service traffic post-quantum without touching either service's code. These two commands are new in v0.1.1 and are being built alongside this page: check <code>unicomm --help</code> in your release before relying on them.</p>
+<section id="api-to-api"><h2>API-to-API <span class="pill mut">v0.1.2</span></h2>
+<p class="lead">Make service-to-service traffic post-quantum without touching either service's code. One command, <code>unicomm proxy</code>, does both jobs. It ships in the single <code>unicomm</code> binary since v0.1.2.</p>
 <div class="card"><h3>Server side: terminate TLS in front of your API</h3>
-<pre><code>unicomm serve --upstream http://localhost:8080 --policy pq-required</code></pre>
+<pre><code>unicomm proxy 8080 --policy pq-required</code></pre>
 <p class="note">Listens for TLS under the chosen policy and forwards to the plain HTTP upstream on the same machine. With <code>pq-required</code>, classical clients are refused.</p></div>
 <div class="card"><h3>Client side: a local port that speaks PQ to the remote API</h3>
-<pre><code>unicomm connect --listen 127.0.0.1:9000 --to https://api:8446</code></pre>
+<pre><code>unicomm proxy https://api:8446 --listen 127.0.0.1:9000</code></pre>
 <p class="note">Your existing client talks plain HTTP to <code>127.0.0.1:9000</code>; UniComm carries it over a post-quantum TLS session to <code>https://api:8446</code>.</p></div>
-<pre><code>app  --http-->  unicomm connect :9000  ==== TLS 1.3 + X25519MLKEM768 ====>  unicomm serve  --http-->  your API :8080</code></pre>
-<p class="note">Verify the result from outside with the <a href="#tools/check">Site / API checker</a> or <code>pqcurl --policy pq-required https://api:8446/</code>. The loopback hop between your process and UniComm is plain HTTP: keep it on one machine.</p></section>
+<pre><code>app  --http-->  unicomm proxy https://api :9000  ==== TLS 1.3 + X25519MLKEM768 ====>  unicomm proxy 8080  --http-->  your API :8080</code></pre>
+<p class="note">Verify the result from outside with the <a href="#tools/check">Site / API checker</a> or <code>unicomm curl --policy pq-required https://api:8446/</code>. The loopback hop between your process and UniComm is plain HTTP: keep it on one machine.</p></section>
 <section id="endpoints"><h2>Endpoints</h2><div class="card"><table><thead><tr><th>URL</th><th>Transport</th><th>Policy</th><th>Proves</th></tr></thead><tbody id="eps"></tbody></table></div>
 <p class="note">Every TLS endpoint returns JSON with <code>protocol</code>, <code>key_exchange</code>, <code>cipher</code>, <code>policy</code> and <code>post_quantum</code> (or this page for a browser). <code>/ws</code> is a WebSocket echo that first says which key exchange it is running on. <code>/metrics</code> counts handshakes by group, protocol and policy. <code>/ca.pem</code> is the root for the cnsa2 certificate.</p></section>
 
 <section id="terminal"><h2>Test from a terminal</h2>
-<p><code>pqcurl</code> ships with UniComm (see <a href="#download">Download</a>). It prints <code>key_exchange=… post_quantum=true|false</code> on every request.</p>
+<p><code>unicomm curl</code> ships with UniComm (see <a href="#download">Download</a>). It prints <code>key_exchange=… post_quantum=true|false</code> on every request.</p>
 <div id="term"></div>
 <h3>Without UniComm</h3>
 <h4>curl with OpenSSL 3.5+ / 4.x (Homebrew curl)</h4>
@@ -301,15 +301,15 @@ ws.onmessage = e => console.log(e.data);   // "hello over wss, key_exchange=X255
 <pre>git clone https://github.com/muthuishere/unicomm && cd unicomm/mvp
 cargo build --release
 # local, loopback only, self-signed dev CA:
-./target/release/pq-mvp --demo-insecure --profile cnsa2
+./target/release/unicomm server --demo --profile cnsa2
 # public, like this site (real certificate on every listener except cnsa2):
-./target/release/pq-mvp --public --https-port 443 --http-port 80 --demo-insecure --profile cnsa2 \
+./target/release/unicomm server --public --https-port 443 --http-port 80 --demo-insecure --profile cnsa2 \
   --cert /etc/letsencrypt/live/HOST/fullchain.pem --key /etc/letsencrypt/live/HOST/privkey.pem \
   --domain HOST --cert-dir /var/lib/unicomm/certs</pre>
 <p>Open TCP 80, 443, 8444-8446 and <b>UDP 443, 8444, 8446</b> (HTTP/3). This site runs that command in a Docker container with host networking on a small VPS, with a Let's Encrypt certificate.</p></section>
 
 <section id="download"><h2>Download</h2>
-<p>Release <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.1">v0.1.1</a>: archives named <code>unicomm-v0.1.1-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> (<code>.zip</code> on Windows) for macOS arm64, Linux x64, Linux arm64 and Windows x64, with <code>pq-mvp</code>, <code>pqcurl</code>, <code>unicomm</code>, the shared library and SHA256SUMS. If an asset for your platform is not listed yet on the release page, build from source (see <a href="#selfhost">Run this server</a>).</p>
+<p>Release <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.2">v0.1.2</a>: archives named <code>unicomm-v0.1.2-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> (<code>.zip</code> on Windows) for macOS arm64, Linux x64, Linux arm64 and Windows x64, with the single <code>unicomm</code> binary (<code>unicomm curl</code>, <code>server</code>, <code>cert</code>, <code>proxy</code>, <code>relay</code>, <code>update</code>), the shared library, the C header, install scripts and SHA256SUMS. If an asset for your platform is not listed yet on the release page, build from source (see <a href="#selfhost">Run this server</a>).</p>
 <p>The <a href="#get">Get UniComm</a> picker writes the exact commands for your platform. Older: <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.0">v0.1.0</a> (macOS arm64 and Windows x64 only).</p>
 <p>Source, ADRs, benchmarks and the interop matrix: <a href="https://github.com/muthuishere/unicomm">github.com/muthuishere/unicomm</a> (Apache-2.0).</p></section>
 
@@ -426,13 +426,13 @@ EPS=[
  ["https://"+H+"/ (QUIC)","UDP 443 · HTTP/3","hybrid","post-quantum over QUIC"],
  ["wss://"+H+"/ws","TCP · WebSocket over TLS","hybrid","post-quantum WebSocket"],
  ["https://"+H0+":"+SITE.pq_required_port+"/","TCP + UDP · h2 + HTTP/3","pq-required","classical clients refused"],
- ["https://"+H0+":"+SITE.cnsa2_port+"/","TCP","cnsa2","ML-KEM-1024 + ML-DSA-87 (pqcurl)"],
+ ["https://"+H0+":"+SITE.cnsa2_port+"/","TCP","cnsa2","ML-KEM-1024 + ML-DSA-87 (unicomm curl)"],
  ["https://"+H0+":"+SITE.classical_port+"/","TCP + UDP","classical","the old way, for comparison"],
  ["https://"+H+"/sse","SSE over h2 / HTTP/3","hybrid","server push stream"],["https://"+H+"/stream","chunked over h2 / HTTP/3","hybrid","streamed body"],["https://"+H+"/download?bytes=N · POST /upload","h2 / HTTP/3","hybrid","throughput"],["https://"+H+"/media/demo.mp4 · demo.m3u8","h2 / HTTP/3, Range","hybrid","video streaming"],["wss://"+H+"/room/NAME","WebSocket over TLS","hybrid","chat + WebRTC signaling"],
  ["http://"+HP+"/","TCP, plaintext","none","baseline: no encryption"],
  ["ws://"+HP+"/ws","TCP, plaintext","none","baseline WebSocket"]];
 document.getElementById("eps").innerHTML=EPS.map(e=>"<tr><td><code>"+e[0]+"</code></td><td>"+e[1]+"</td><td>"+e[2]+"</td><td>"+e[3]+"</td></tr>").join("");
-TERM=[["HTTPS, hybrid","pqcurl https://"+H+"/"],["HTTP/3, hybrid","pqcurl --http3 https://"+H+"/"],["WSS","pqcurl wss://"+H+"/ws -d hello"],["pq-required (TCP and QUIC)","pqcurl --policy pq-required https://"+H+":8446/\npqcurl --policy pq-required --http3 https://"+H+":8446/"],["Classical client against pq-required: refused (exit 1)","pqcurl --policy classical https://"+H+":8446/"],["cnsa2: ML-KEM-1024 + ML-DSA-87","curl -so ca.pem http://"+H+"/ca.pem\npqcurl --policy cnsa2 --cacert ca.pem https://"+H+":8445/"],["Classical listener","pqcurl https://"+H+":8444/"],["Plain HTTP and WS (baseline)","pqcurl http://"+H+"/\npqcurl ws://"+H+"/ws -d hello"]];
+TERM=[["HTTPS, hybrid","unicomm curl https://"+H+"/"],["HTTP/3, hybrid","unicomm curl --http3 https://"+H+"/"],["WSS","unicomm curl wss://"+H+"/ws -d hello"],["pq-required (TCP and QUIC)","unicomm curl --policy pq-required https://"+H+":8446/\nunicomm curl --policy pq-required --http3 https://"+H+":8446/"],["Classical client against pq-required: refused (exit 1)","unicomm curl --policy classical https://"+H+":8446/"],["cnsa2: ML-KEM-1024 + ML-DSA-87","curl -so ca.pem http://"+H+"/ca.pem\nunicomm curl --policy cnsa2 --cacert ca.pem https://"+H+":8445/"],["Classical listener","unicomm curl https://"+H+":8444/"],["Plain HTTP and WS (baseline)","unicomm curl http://"+H+"/\nunicomm curl ws://"+H+"/ws -d hello"]];
 document.getElementById("term").innerHTML=TERM.map(t=>"<h3>"+t[0]+"</h3>"+P(t[1])).join("");
 TESTS=[
  {n:"HTTPS (hybrid)",u:"https://"+H+"/",want:"pq",f:()=>j("https://"+H+"/")},
@@ -506,12 +506,12 @@ function pill(c,t){return '<span class="pill '+c+'">'+t+"</span>"}
 async function j(u){const r=await fetch(u,{headers:{Accept:"application/json"},cache:"no-store"});return r.json()}
 function wsTest(u){return new Promise(res=>{let done=false;try{const w=new WebSocket(u);const t=setTimeout(()=>{if(!done){done=true;res({err:"timeout"});try{w.close()}catch(e){}}},6000);w.onmessage=e=>{if(done)return;done=true;clearTimeout(t);const m=/key_exchange=(\S+) post_quantum=(\w+)/.exec(e.data)||[];res({kx:m[1]||"none",pq:m[2]==="true",msg:e.data});w.close()};w.onerror=()=>{if(!done){done=true;clearTimeout(t);res({err:"connection failed"})}}}catch(e){res({err:String(e)})}})}
 
-/* ================= v0.1.1 redesign: helpers, picker, tools ================= */
+/* ================= v0.1.2 redesign: helpers, picker, tools ================= */
 function cp(t){if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(t).catch(()=>fb(t));return Promise.resolve(fb(t))}
 function fb(t){const a=document.createElement("textarea");a.value=t;document.body.appendChild(a);a.select();try{document.execCommand("copy")}catch(e){}a.remove()}
 document.addEventListener("click",e=>{const b=e.target.closest(".copy");if(!b)return;const c=b.parentNode.querySelector("code");cp((c||b.parentNode).textContent).then(()=>{b.textContent="copied";setTimeout(()=>{b.textContent="copy"},1200)})});
 function P(t){return '<pre><code>'+esc(t)+'</code><button class="copy" type="button">copy</button></pre>'}
-const REL="v0.1.1",GH="https://github.com/muthuishere/unicomm",DOCS=GH+"/blob/main/docs/post-quantum-tls.md",LIBDOCS="https://muthuishere.github.io/unicomm/";
+const REL="v0.1.2",GH="https://github.com/muthuishere/unicomm",DOCS=GH+"/blob/main/docs/post-quantum-tls.md",LIBDOCS="https://muthuishere.github.io/unicomm/";
 const OSES=[["macos-arm64","macOS arm64","libunicomm_core.dylib"],["linux-x64","Linux x64","libunicomm_core.so"],["linux-arm64","Linux arm64","libunicomm_core.so"],["windows-x64","Windows x64","unicomm_core.dll"]];
 const LANGS=[["rust","Rust"],["go","Go"],["ts","TypeScript / Node"],["py","Python"],["cs","C# / .NET"],["java","Java"],["cli","CLI"]];
 const POLS=[["hybrid","hybrid","PQ first, classical fallback"],["pq-required","pq-required","refuses classical"],["cnsa2","cnsa2","ML-KEM-1024, own CA"]];
@@ -530,7 +530,7 @@ function renderPick(){const {lang,os,pol}=PK,win=os.startsWith("windows"),T=tgt(
  const pq=pol==="pq-required",kx=cnsa?"Cnsa2":pq?"Require":"Prefer";let code,native=false;
  let name,tpl,rep={},install=[],runCmd="";
  const hasCa=cnsa;
- if(lang==="cli"){install=rel.concat(ca);name="command";const exe=win?".\\pqcurl.exe":"./pqcurl";tpl=null;code=exe+" --policy "+pol+(hasCa?" --cacert ca.pem":"")+" "+T.url}
+ if(lang==="cli"){install=(win?["curl.exe -fsSLO "+GH+"/releases/download/"+REL+"/install.cmd","install.cmd   :: puts unicomm on your PATH"]:["curl -fsSL "+GH+"/releases/download/"+REL+"/install.sh | sh   # puts unicomm on your PATH"]).concat(ca);name="command";const exe="unicomm curl";tpl=null;code=exe+" --policy "+pol+(hasCa?" --cacert ca.pem":"")+" "+T.url}
  else if(lang==="rust"){install=["cargo new unicomm-demo && cd unicomm-demo","cargo add pq-mvp --git "+GH+" --tag "+REL,"cargo add tokio --features full","cargo add tokio-rustls@0.26 anyhow"].concat(ca);name="src/main.rs";tpl="t-rust";rep={__HOST__:T.host,__PORT__:T.port,__KX__:kx,__CA__:hasCa?'Some("ca.pem")':"None",__NATIVE__:hasCa?"false":"true"};runCmd="cargo run --release"}
  else if(lang==="go"){name="main.go";runCmd="go run .";if(cnsa){native=true;install=rel.concat(["mkdir demo && cd demo","go mod init demo","go get github.com/muthuishere/unicomm/mvp/bindings/go@main"],ca,[env]);tpl="t-gobind";rep={__URL__:T.url}}
   else{install=["mkdir demo && cd demo","go mod init demo","go get github.com/muthuishere/unicomm/mvp/relay/goclient@main"];tpl="t-go";rep={__GOPOL__:pq?"PQRequired":"Hybrid",__URL__:T.url}}}
@@ -548,7 +548,7 @@ function renderPick(){const {lang,os,pol}=PK,win=os.startsWith("windows"),T=tgt(
  if(runCmd)h+='<div class="stage">3 · Run</div>'+P(runCmd);
  h+='<div class="stage">Expected output</div>'+P(exp);
  h+='<p class="note">'+(cnsa?"cnsa2 offers ML-KEM-1024 only and the server certificate comes from our own CA, hence <code>ca.pem</code>. ":"")+(pol==="pq-required"?"A classical-only server makes this fail with <code>PQ_REQUIRED</code> instead of connecting. ":pol==="hybrid"?"If the server has no ML-KEM you would see <code>key_exchange=X25519 post_quantum=false</code>: hybrid reports the fallback, it does not prevent it. ":"")+"</p>";
- h+='<p class="note">Honest status: the code samples were run against a local build of this server (hybrid) with the Rust, Go, TypeScript, Python, C# and Java bindings. The release-archive install lines follow the planned asset names and are not verified until v0.1.1 is published. Plain <code>go get ...@main</code> and <code>cargo add --git</code> lines are untested against the public repo. Prototype, not audited.</p>';
+ h+='<p class="note">Honest status: the code samples were run against a local build of this server (hybrid) with the Rust, Go, TypeScript, Python, C# and Java bindings. The release-archive install lines follow the planned asset names and are not verified until v0.1.2 is published. Plain <code>go get ...@main</code> and <code>cargo add --git</code> lines are untested against the public repo. Prototype, not audited.</p>';
  $("pk-out").innerHTML=h}
 function initPicker(){seg("pk-lang","pklang",LANGS,"lang");seg("pk-os","pkos",OSES.map(o=>[o[0],o[1]]),"os");seg("pk-pol","pkpol",POLS,"pol");renderPick();document.querySelectorAll(".hostn").forEach(e=>{e.textContent=H0})}
 
@@ -573,11 +573,11 @@ function suggest(d){const out=[],used=new Set();const L=(c)=>(c.id+" "+c.label).
  const fixes=a=>{const f=[...new Set(a.map(c=>c.fix).filter(Boolean))];return f.length?'<div class="note" style="margin-top:6px">Checker says: '+f.map(esc).join(" · ")+"</div>":""};
  const link=(a,t)=>'<a href="'+a+'">'+t+"</a>";
  const kxc=hit(/kx|key.?exchange|mlkem|ml-kem|post.?quantum|group|pq/);
- if(!d.post_quantum){kxc.forEach(c=>used.add(c.id));out.push({p:1,t:"No post-quantum key exchange: enable X25519MLKEM768",b:"The server negotiated a classical group, so traffic recorded today could be decrypted later by a quantum computer (harvest now, decrypt later). Ways to fix it:<ul><li>nginx built with OpenSSL 3.5+: <code>ssl_ecdh_curve X25519MLKEM768:X25519;</code></li><li>Caddy built with Go 1.24+, and Go <code>crypto/tls</code> 1.24+: on by default.</li><li>Cloudflare: browsers get it at the edge by default; the connection from Cloudflare to your origin is a separate leg (see Cloudflare's post-quantum documentation).</li><li>Or put UniComm in front of your service: <code>unicomm serve --upstream http://localhost:8080</code> (v0.1.1).</li></ul>"+fixes(kxc),l:[link(DOCS,"PQ TLS docs"),link("#get","Get UniComm (library for your language)"),link("#api-to-api","unicomm serve / connect")]})}
+ if(!d.post_quantum){kxc.forEach(c=>used.add(c.id));out.push({p:1,t:"No post-quantum key exchange: enable X25519MLKEM768",b:"The server negotiated a classical group, so traffic recorded today could be decrypted later by a quantum computer (harvest now, decrypt later). Ways to fix it:<ul><li>nginx built with OpenSSL 3.5+: <code>ssl_ecdh_curve X25519MLKEM768:X25519;</code></li><li>Caddy built with Go 1.24+, and Go <code>crypto/tls</code> 1.24+: on by default.</li><li>Cloudflare: browsers get it at the edge by default; the connection from Cloudflare to your origin is a separate leg (see Cloudflare's post-quantum documentation).</li><li>Or put UniComm in front of your service: <code>unicomm proxy 8080</code> (v0.1.2).</li></ul>"+fixes(kxc),l:[link(DOCS,"PQ TLS docs"),link("#get","Get UniComm (library for your language)"),link("#api-to-api","unicomm proxy")]})}
  const tl=np(hit(/tls.?1\.?3|tls.?version|protocol.?version|tls13/));
  if(tl.length){tl.forEach(c=>used.add(c.id));out.push({p:1,t:"Enable TLS 1.3",b:"Post-quantum key exchange only exists in TLS 1.3. nginx: <code>ssl_protocols TLSv1.2 TLSv1.3;</code>."+fixes(tl),l:[link(DOCS,"PQ TLS docs"),link("#policies","UniComm policies")]})}
  const cl=np(hit(/classical|downgrade|fallback/));
- if(cl.length){cl.forEach(c=>used.add(c.id));out.push({p:2,t:"The server still accepts classical-only clients",b:"Fine for a public website. For service-to-service traffic or data that must stay secret for years, require post-quantum so a downgrade is impossible: policy <code>pq-required</code> in the UniComm library, or <code>unicomm serve --policy pq-required</code> (v0.1.1). <code>hybrid</code> alone does not prevent downgrade."+fixes(cl),l:[link("#policies","Policies"),link("#get","Get UniComm, pick pq-required"),link("#api-to-api","API-to-API")]})}
+ if(cl.length){cl.forEach(c=>used.add(c.id));out.push({p:2,t:"The server still accepts classical-only clients",b:"Fine for a public website. For service-to-service traffic or data that must stay secret for years, require post-quantum so a downgrade is impossible: policy <code>pq-required</code> in the UniComm library, or <code>unicomm proxy 8080 --policy pq-required</code> (v0.1.2). <code>hybrid</code> alone does not prevent downgrade."+fixes(cl),l:[link("#policies","Policies"),link("#get","Get UniComm, pick pq-required"),link("#api-to-api","API-to-API")]})}
  const h3=np(hit(/h3|http\/?3|quic|alt-?svc/));
  if(h3.length){h3.forEach(c=>used.add(c.id));out.push({p:3,t:"HTTP/3 is not available",b:"Serve QUIC on UDP 443 and advertise it. nginx 1.25+: <code>listen 443 quic reuseport;</code> plus <code>add_header Alt-Svc 'h3=\":443\"; ma=86400';</code>. Caddy enables HTTP/3 by default. UniComm serves HTTP/3 through the same router as TCP. Open UDP 443 in your firewall."+fixes(h3),l:[link("#selfhost","Run UniComm yourself"),link(DOCS,"PQ TLS docs")]})}
  const ce=np(hit(/sig|ecdsa|rsa|classical.?cert|certificate.?alg/).filter(c=>!used.has(c.id)));
@@ -601,12 +601,12 @@ async function ckRun(){const u=normUrl($("ck-url").value);if(!u)return;const pol
   o.innerHTML=ckHtml(d)})}
 function hdrs(t){const h={};(t||"").split("\n").forEach(l=>{const i=l.indexOf(":");if(i>0)h[l.slice(0,i).trim()]=l.slice(i+1).trim()});return h}
 function rqCmds(q){let u=q.url;if(q.protocol==="ws"&&/^https:/i.test(u))u=u.replace(/^https:/i,"wss:");
- let p="pqcurl"+(q.policy!=="hybrid"?" --policy "+q.policy:"")+(q.protocol==="h3"?" --http3":"")+(q.method!=="GET"&&q.protocol!=="ws"?" -X "+q.method:"");
+ let p="unicomm curl"+(q.policy!=="hybrid"?" --policy "+q.policy:"")+(q.protocol==="h3"?" --http3":"")+(q.method!=="GET"&&q.protocol!=="ws"?" -X "+q.method:"");
  let c="curl -v --curves "+(q.policy==="classical"?"X25519":"X25519MLKEM768")+(q.protocol==="h3"?" --http3":q.protocol==="h2"?" --http2":q.protocol==="h1"?" --http1.1":"")+(q.method!=="GET"?" -X "+q.method:"");
  for(const k in q.headers){p+=" -H "+sq(k+": "+q.headers[k]);c+=" -H "+sq(k+": "+q.headers[k])}
  if(q.body){p+=" -d "+sq(q.body);c+=" -d "+sq(q.body)}
  p+=" "+sq(u);c+=" "+sq(q.protocol==="ws"?q.url:u);
- return{p,c,note:q.policy==="cnsa2"?"No stock curl offers ML-KEM-1024 only; use pqcurl for cnsa2.":q.protocol==="ws"?"curl cannot speak a WebSocket message exchange; use pqcurl.":""}}
+ return{p,c,note:q.policy==="cnsa2"?"No stock curl offers ML-KEM-1024 only; use unicomm curl for cnsa2.":q.protocol==="ws"?"curl cannot speak a WebSocket message exchange; use unicomm curl.":""}}
 function rqHtml(d,q){const pq=!!d.post_quantum;let h='<div class="card"><div class="verdict"><div class="big">'+(d.ok===false?pill("bad","Failed"):pill(pq?"ok":"warn",pq?"Post-quantum":"Classical"))+"</div>";
  if(d.ok===false)h+='<div><code>'+esc(d.error_code||"error")+"</code> "+esc(d.error||"")+"</div>";h+="</div>";
  if(d.ok!==false||d.protocol){h+='<div class="grid" style="margin-top:12px">'+kv("Status",esc(d.status??""))+kv("Protocol",esc(d.protocol||""))+kv("Key exchange","<code>"+esc(d.key_exchange||"")+"</code>")+kv("TLS version",esc(d.tls_version||""))+kv("Cipher",esc(d.cipher||""))+"</div>"}
@@ -616,7 +616,7 @@ function rqHtml(d,q){const pq=!!d.post_quantum;let h='<div class="card"><div cla
  if(d.headers&&Object.keys(d.headers).length)h+='<div class="card tw"><h3>Response headers</h3><table><tbody>'+Object.entries(d.headers).map(([k,v])=>'<tr><th scope="row">'+esc(k)+"</th><td>"+esc(v)+"</td></tr>").join("")+"</tbody></table></div>";
  if(d.body!=null&&d.body!=="")h+='<div class="card"><h3>Body</h3><pre style="max-height:360px"><code>'+esc(d.body)+"</code></pre>"+(d.body_truncated?'<p class="note">Truncated at 256 KiB.</p>':"")+"</div>";
  if(d.ws_messages&&d.ws_messages.length)h+='<div class="card"><h3>WebSocket messages received</h3>'+P(d.ws_messages.join("\n"))+"</div>";
- const c=rqCmds(q);h+='<div class="card"><h3>Run it yourself</h3><div class="note">Copy as pqcurl</div>'+P(c.p)+'<div class="note">Copy as curl (OpenSSL 3.5+, see <a href="#terminal">terminal</a>)</div>'+P(c.c)+(c.note?'<p class="note">'+esc(c.note)+"</p>":"")+"</div>";
+ const c=rqCmds(q);h+='<div class="card"><h3>Run it yourself</h3><div class="note">Copy as unicomm curl</div>'+P(c.p)+'<div class="note">Copy as curl (OpenSSL 3.5+, see <a href="#terminal">terminal</a>)</div>'+P(c.c)+(c.note?'<p class="note">'+esc(c.note)+"</p>":"")+"</div>";
  return h}
 async function rqRun(){const u=normUrl($("rq-url").value);if(!u)return;$("rq-url").value=u;const q={url:u,method:$("rq-method").value,headers:hdrs($("rq-hdr").value),body:$("rq-body").value,policy:$("rq-pol").value,protocol:$("rq-proto").value},o=$("rq-out");
  setHash("tools/request",{url:u,method:q.method,policy:q.policy,protocol:q.protocol,headers:$("rq-hdr").value,body:q.body});o.innerHTML='<div class="empty">Sending '+esc(q.method)+" "+esc(u)+"…</div>";
@@ -630,7 +630,7 @@ function cpHtml(d){const R=d.rows||[],by=re=>R.find(r=>re.test(r.policy||"")&&!/
  h+='<div class="card tw"><h3>Side by side</h3><table><thead><tr><th scope="col">Policy</th><th scope="col" class="tip" title="Protocol = what the page spoke on the wire: HTTP/3 (over QUIC, UDP), HTTP/2 or HTTP/1.1 (over TCP), or WebSocket over TLS for a live two-way connection.">Protocol</th><th scope="col">Result</th><th scope="col" class="tip" title="Key exchange = how the two sides agree on a secret key for this connection. X25519MLKEM768 is hybrid: classical X25519 plus post-quantum ML-KEM-768, so recorded traffic stays safe even against a future quantum computer. X25519 alone is classical only. MLKEM1024 is the CNSA 2.0 level.">Key exchange</th><th scope="col">Error</th></tr></thead><tbody>'+R.map(r=>"<tr><td><code>"+esc(r.policy)+"</code></td><td>"+esc(r.protocol||"")+"</td><td>"+(r.ok?pill(/MLKEM/i.test(r.key_exchange||"")?"ok":"warn",/MLKEM/i.test(r.key_exchange||"")?"post-quantum":"classical"):pill("bad","failed"))+"</td><td><code>"+esc(r.key_exchange||"")+"</code></td><td>"+esc(r.error_code||"")+"</td></tr>").join("")+"</tbody></table></div>";
  return h}
 async function cpRun(){const u=normUrl($("cp-url").value);if(!u)return;$("cp-url").value=u;const o=$("cp-out");setHash("tools/compare",{url:u});o.innerHTML='<div class="empty">Trying '+esc(u)+" under every policy…</div>";
- await busy("cp-go",async()=>{const r=await api("/api/compare?url="+encodeURIComponent(u));if(r.na)return o.innerHTML=NA("/api/compare","pqcurl --policy pq-required "+u);if(r.err)return o.innerHTML='<div class="empty">'+esc(r.err)+"</div>";
+ await busy("cp-go",async()=>{const r=await api("/api/compare?url="+encodeURIComponent(u));if(r.na)return o.innerHTML=NA("/api/compare","unicomm curl --policy pq-required "+u);if(r.err)return o.innerHTML='<div class="empty">'+esc(r.err)+"</div>";
   if(!r.j||!Array.isArray(r.j.rows))return o.innerHTML='<div class="empty">'+esc((r.j&&(r.j.error||r.j.message))||"No result.")+"</div>";o.innerHTML=cpHtml(r.j)})}
 const SEV={HIGH:"bad",MEDIUM:"warn",LOW:"mut",INFO:"mut"};
 function cbHostPort(u){try{const x=new URL(u);return x.hostname+":"+(x.port||443)}catch(e){return u}}
@@ -671,7 +671,7 @@ function hi(src){const out=[];const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#(?![!\[{])
  while((m=re.exec(src))){if(m[1])out.push('<span class="tk-c">'+esc(m[1])+'</span>');else if(m[2])out.push('<span class="tk-s">'+esc(m[2])+'</span>');else if(m[3])out.push('<span class="tk-n">'+m[3]+'</span>');else if(m[4]){out.push(KW.has(m[4])?'<span class="tk-k">'+m[4]+'</span>':m[5]?'<span class="tk-f">'+m[4]+'</span>':m[4]);if(m[5])out.push(esc(m[5]))}else out.push(esc(m[6]))}return out.join("")}
 function shell(src){return src.split("\n").map(l=>{const i=l.search(/\s#\s/);const code=i>=0?l.slice(0,i):l,com=i>=0?l.slice(i):"";const t=esc(code).replace(/^(\s*)([\w./-]+)/,'$1<span class="tk-p">$2</span>').replace(/(\s)(--?[\w-]+)/g,'$1<span class="tk-k">$2</span>');return t+(com?'<span class="tk-c">'+esc(com)+'</span>':"")}).join("\n")}
 let busy=false;function run(){if(busy)return;busy=true;document.querySelectorAll("pre").forEach(p=>{const btn=p.querySelector(".copy");const txt=[...p.childNodes].filter(n=>n!==btn).map(n=>n.textContent).join("");if(!txt.trim()||p.dataset.hl===txt||p.querySelector("[id]"))return;
- const first=txt.trim().split("\n")[0];const isShell=/^(mkdir|curl|tar|git|cd|export|cargo|go |npm|pip|python3?|node|dotnet|java |unicomm|pqcurl|openssl|docker|\.\/|\/opt|\/usr)/.test(first);
+ const first=txt.trim().split("\n")[0];const isShell=/^(mkdir|curl|tar|git|cd|export|cargo|go |npm|pip|python3?|node|dotnet|java |unicomm|openssl|docker|\.\/|\/opt|\/usr)/.test(first);
  p.innerHTML=isShell?shell(txt):hi(txt);if(btn)p.appendChild(btn);p.dataset.hl=txt});busy=false}
 window.__hl=run;run();let t;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(run,30)}).observe(document.body,{childList:true,subtree:true,characterData:true});
 })();

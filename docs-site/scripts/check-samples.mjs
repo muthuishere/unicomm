@@ -15,10 +15,10 @@ const checks = [
 	['mvp/bindings/python/unicomm/__init__.py', ['class Client', 'ca_path', 'class PQRequiredError', 'class UniCommError', 'PQ_REQUIRED', 'CNSA2', 'http3: bool', 'key_exchange', 'post_quantum']],
 	['mvp/bindings/csharp/UniComm/UniComm.cs', ['class UniCommClient', 'CaPath', 'Http3', 'Policy.Hybrid', 'PqRequired', 'GetAsync', 'class UniCommException', 'ErrorCodes', 'KeyExchange']],
 	['mvp/bindings/java/UniComm.java', ['Builder caPath', 'Builder policy', 'Builder http3', 'HYBRID', 'PQ_REQUIRED', 'CNSA2', 'Response get(String url, Policy policy)', 'class UniCommException', 'String hint()', 'keyExchange']],
-	['mvp/src/bin/pqcurl.rs', ['"--http3"', '"--require-pq"', '"--policy"', '"--classical"', '"--cacert"']],
+	['mvp/src/curl.rs', ['"--http3"', '"--require-pq"', '"--policy"', '"--classical"', '"--cacert"']],
 	['mvp/src/bin/unicomm.rs', ['Cbom', 'Sign', 'Doctor']],
 	['mvp/src/server.rs', ['"/sse"', '"/stream"', '"/download"', '"/upload"', '"/media/{name}"', '"/room/{name}"', '"/ws"', '"--public"', '"--profile"', '"--policy"', '"--demo-insecure"']],
-	['mvp/src/bin/relay.rs', ['forward_listen', 'keys_file', 'auth_url', 'drain_secs']],
+	['mvp/src/relay_cli.rs', ['forward_listen', 'keys_file', 'auth_url', 'drain_secs']],
 ];
 let bad = 0, n = 0;
 for (const [file, needles] of checks) {

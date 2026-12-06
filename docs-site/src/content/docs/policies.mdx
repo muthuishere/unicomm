@@ -66,9 +66,9 @@ UniComm.Response r = c.get(url, UniComm.Policy.CNSA2);   // per-request override
 </TabItem>
 <TabItem label="CLI">
 ```sh
-pqcurl --policy pq-required https://localhost:8446/
-pq-mvp --policy pq-required        # server: make the main listener strict
-pq-mvp --profile cnsa2             # server: also listen on :8445 with cnsa2
+unicomm curl --policy pq-required https://localhost:8446/
+unicomm server --policy pq-required        # server: make the main listener strict
+unicomm server --profile cnsa2             # server: also listen on :8445 with cnsa2
 ```
 </TabItem>
 </Tabs>
