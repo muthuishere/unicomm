@@ -72,6 +72,10 @@ async fn shop_handler(req: Request<Incoming>, st: Arc<ShopState>) -> Result<Resp
             if let Some(ms) = arg("ms") { tokio::time::sleep(Duration::from_millis(ms as u64)).await; }
             Response::new(body_of("slept"))
         }
+        "/chat" if arg("size").is_some() => {
+            let n = arg("size").unwrap_or(0);
+            Response::builder().header("content-length", n).body(body_of(pattern(n))).unwrap()
+        }
         "/img/big" => {
             let n = arg("n").unwrap_or(0);
             Response::builder().header("content-length", n).body(body_of(pattern(n))).unwrap()
@@ -105,10 +109,17 @@ fn spawn_shop<S>(ws: WebSocketStream<S>) -> Shop
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    spawn_shop_with(ws, yamux::Config::default())
+}
+
+fn spawn_shop_with<S>(ws: WebSocketStream<S>, cfg: yamux::Config) -> Shop
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let shared = Arc::new(Shared::default());
     let st = Arc::new(ShopState::default());
     let io = WsIo::new(ws, shared.clone(), false, None);
-    let mut conn = yamux::Connection::new(io, yamux::Config::default(), yamux::Mode::Server);
+    let mut conn = yamux::Connection::new(io, cfg, yamux::Mode::Server);
     let st2 = st.clone();
     let task = tokio::spawn(async move {
         while let Some(Ok(stream)) = poll_fn(|cx| conn.poll_next_inbound(cx)).await {
@@ -843,6 +854,117 @@ async fn idle_sessions_footprint() {
 
 async fn fwd_text(addr: &str, path: &str) -> String { fwd(addr, "GET", path, &[], vec![]).await.text() }
 async fn fwd_text_with(addr: &str, path: &str, name: &str) -> String { let r = fwd(addr, "GET", path, &[("x-relay-name", name)], vec![]).await; format!("{} ({} bytes)", r.status, r.body.map(|b| b.len()).unwrap_or(0)) }
+
+// ---------- memory under load ----------
+
+fn rss_mib(pid: u32) -> f64 { String::from_utf8(std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().unwrap().stdout).unwrap().trim().parse::<f64>().unwrap_or(0.0) / 1024.0 }
+
+/// Closed-loop visitors: `conc` keep-alive connections to the forward leg for `dur`, each request to a random shop, GET /chat?size=size.
+async fn load(fwd: String, names: Arc<Vec<String>>, conc: usize, size: usize, dur: Duration) -> usize {
+    let end = Instant::now() + dur;
+    let mut hs = vec![];
+    for v in 0..conc {
+        let (fwd, names) = (fwd.clone(), names.clone());
+        hs.push(tokio::spawn(async move {
+            let tcp = TcpStream::connect(&fwd).await.unwrap();
+            tcp.set_nodelay(true).unwrap();
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await.unwrap();
+            tokio::spawn(conn);
+            let (mut x, mut done) = (0x9E3779B97F4A7C15u64 ^ (v as u64 + 1), 0usize);
+            while Instant::now() < end {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17; // xorshift: a random shop and visitor address per request
+                let req = Request::get(format!("/chat?size={size}")).header("host", "x").header("x-relay-name", names[x as usize % names.len()].as_str())
+                    .header("cf-connecting-ip", format!("10.{}.{}.{}", (x >> 8) as u8, (x >> 16) as u8, (x >> 24) as u8)).body(Full::new(Bytes::new())).unwrap();
+                tx.ready().await.unwrap();
+                let resp = tx.send_request(req).await.unwrap();
+                assert_eq!(resp.status(), 200);
+                assert_eq!(resp.into_body().collect().await.unwrap().to_bytes().len(), size);
+                done += 1;
+            }
+            done
+        }));
+    }
+    let mut n = 0;
+    for h in hs { n += h.await.unwrap(); }
+    n
+}
+
+/// Regression guard for the relay's memory: RSS of the relay (a separate process) after the phases the bench runs at its
+/// throughput scale: N idle shops, then 256 visitors on 1 KiB responses, then 32 visitors on 1 MiB responses. The shops
+/// send like hashicorp/yamux does (one data frame, one websocket message, per send window). The test fails when the peak RSS
+/// is over RELAY_RSS_MAX_MIB (default RSS_BASE_MIB + RSS_PER_SHOP_KIB per shop; measured 70-110 MiB at 1000 shops, the
+/// version with tungstenite on the shop leg used 290-860). Env: RELAY_RSS_N (default 1000 or what the fd limit allows),
+/// RELAY_RSS_SECS (default 6: the old retention grew with the 1 MiB requests each session had carried; 3 s was not enough to show it), RELAY_BIN=<relay binary> (default: the one cargo built),
+/// RELAY_GO_SHOPS=<relaybench binary> to use the real Go shop client instead of the Rust fake shop.
+/// Run: cargo test --release --test relay_it rss_after_load -- --nocapture
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn rss_after_load() {
+    // 2 sockets per shop (the fake shops live in this process): stay inside the file-descriptor limit
+    let nofile: usize = String::from_utf8(std::process::Command::new("sh").args(["-c", "ulimit -n"]).output().unwrap().stdout).unwrap().trim().parse().unwrap_or(256);
+    let n: usize = std::env::var("RELAY_RSS_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1000.min(nofile.saturating_sub(300) / 2));
+    let secs: u64 = std::env::var("RELAY_RSS_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let go = std::env::var("RELAY_GO_SHOPS").ok();
+    let names: Arc<Vec<String>> = Arc::new((0..n).map(|i| if go.is_some() { format!("s{i:05}") } else { format!("s{i}") }).collect());
+    let dir = std::env::temp_dir().join(format!("relay-rss-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let keys: serde_json::Map<String, serde_json::Value> = names.iter().enumerate().map(|(i, nm)| (nm.clone(), if go.is_some() { "bench-key".into() } else { format!("k{i}").into() })).collect();
+    std::fs::write(dir.join("keys.json"), serde_json::Value::Object(keys).to_string()).unwrap();
+    let bin = std::env::var("RELAY_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_unicomm-relay").to_string());
+    let mut child = std::process::Command::new(bin)
+        .args(["--listen", "127.0.0.1:0", "--forward-listen", "127.0.0.1:0", "--plain", "--keys-file", dir.join("keys.json").to_str().unwrap(), "--per-minute", "100000000", "--ip-per-minute", "100000000"])
+        .stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let (shop, fwd) = (ready["shop"].as_str().unwrap().to_string(), ready["forward"].as_str().unwrap().to_string());
+    let base = rss_mib(child.id());
+    let mut shops = Vec::new();
+    let mut go_child = None;
+    if let Some(bin) = &go {
+        let mut c = std::process::Command::new(bin).args(["shops", "-url", &format!("ws://{shop}/v1/relay"), "-n", &n.to_string(), "-key", "bench-key"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut l = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(c.stdout.take().unwrap()), &mut l).unwrap();
+        assert!(l.starts_with("READY"), "shops child: {l}");
+        go_child = Some(c);
+    } else {
+        for i in 0..n {
+            let addr: SocketAddr = shop.parse().unwrap();
+            let mut req = format!("ws://localhost:{}/v1/relay?name=s{i}", addr.port()).into_client_request().unwrap();
+            req.headers_mut().insert("Authorization", format!("Bearer k{i}").parse().unwrap());
+            req.headers_mut().insert("Sec-WebSocket-Protocol", "ownshop-relay.v1".parse().unwrap());
+            // hashicorp/yamux writes one data frame (one websocket message) of up to the whole send window; the crate's default is 16 KiB frames
+            let mut cfg = yamux::Config::default();
+            cfg.set_split_send_size(1 << 20);
+            shops.push(spawn_shop_with(tokio_tungstenite::client_async(req, TcpStream::connect(addr).await.unwrap()).await.unwrap().0, cfg));
+        }
+    }
+    for _ in 0..100 {
+        if fwd_text(&fwd, "/metrics").await.contains(&format!("unicomm_relay_sessions {n}\n")) { break; }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let idle = rss_mib(child.id());
+    let k1 = load(fwd.clone(), names.clone(), 256, 1024, Duration::from_secs(secs)).await;
+    let after_1k = rss_mib(child.id());
+    let samp = { let (fwd, pid) = (fwd.clone(), child.id()); tokio::spawn(async move { loop { let m = fwd_text(&fwd, "/metrics").await; let g = |k: &str| m.lines().find(|l| l.starts_with(k)).unwrap_or("").to_string(); eprintln!("SAMPLE rss {:.0} {} {}", rss_mib(pid), g("unicomm_relay_streams "), g("unicomm_relay_requests_total{outcome=\"forwarded\"}")); tokio::time::sleep(Duration::from_millis(500)).await; } }) };
+    let m1 = load(fwd.clone(), names.clone(), 32, 1 << 20, Duration::from_secs(secs)).await;
+    samp.abort();
+    let after_1m = rss_mib(child.id());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let settled = rss_mib(child.id());
+    println!("{n} shops ({}): RSS empty {base:.0} MiB, idle {idle:.0}, after 256x1KiB ({k1} req) {after_1k:.0}, after 32x1MiB ({m1} req) {after_1m:.0}, 1 s later {settled:.0} MiB", if go.is_some() { "Go shop client" } else { "Rust fake shop" });
+    let peak = after_1k.max(after_1m).max(settled);
+    drop(shops);
+    if let Some(mut c) = go_child { let _ = c.kill(); }
+    child.kill().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let max: f64 = std::env::var("RELAY_RSS_MAX_MIB").ok().and_then(|v| v.parse().ok()).unwrap_or(RSS_BASE_MIB + RSS_PER_SHOP_KIB * n as f64 / 1024.0);
+    assert!(peak <= max, "relay RSS after load {peak:.0} MiB is over the guard of {max:.0} MiB");
+}
+
+const RSS_BASE_MIB: f64 = 50.0;
+const RSS_PER_SHOP_KIB: f64 = 100.0;
 
 // ---------- latency ----------
 

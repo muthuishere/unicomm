@@ -9,6 +9,7 @@ pub mod allow;
 pub mod auth;
 pub mod forward;
 pub mod metrics;
+pub mod rawws;
 pub mod session;
 pub mod shop;
 pub mod wsio;

@@ -1,5 +1,8 @@
 //! A WebSocket as one raw byte stream (futures-io), the transport under the yamux session.
 //!
+//! Since the memory fix (see rawws.rs, ADR-0021 update) the relay itself uses `RawWsIo` on the shop leg; this tungstenite-based
+//! adapter is what client-side peers and the tests (fake shops) use.
+//!
 //! The shop leg is "websocket binary messages = one byte stream" (ownshop-relay.v1). This adapter:
 //!   * reads: binary message payloads are handed to the reader as they arrive (one copy, into the reader's buffer);
 //!   * writes: everything written between two flushes becomes ONE binary message (yamux flushes after each frame,
@@ -34,8 +37,8 @@ pub struct Shared {
     /// Woken once when draining is set (the session owner then waits for in-flight streams and closes).
     pub drain_notify: tokio::sync::Notify,
     /// Test hook: raw bytes to put on the wire (as one message) at the next frame boundary.
-    inject: Mutex<Option<Bytes>>,
-    waker: Mutex<Option<Waker>>,
+    pub(super) inject: Mutex<Option<Bytes>>,
+    pub(super) waker: Mutex<Option<Waker>>,
 }
 
 impl Shared {

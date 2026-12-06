@@ -3,7 +3,8 @@
 use super::{
     auth::Verdict,
     session::{drive, Session},
-    wsio::{Keepalive, Shared, WsIo},
+    rawws::{close_frame, RawWsIo},
+    wsio::{Keepalive, Shared},
     State,
 };
 use bytes::Bytes;
@@ -13,10 +14,8 @@ use hyper::{body::Incoming, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{convert::Infallible, net::SocketAddr, sync::{atomic::Ordering, Arc}, time::Duration};
 use tokio::net::TcpListener;
-use tokio_tungstenite::{
-    tungstenite::{handshake::derive_accept_key, protocol::{frame::coding::CloseCode, CloseFrame, Role, WebSocketConfig}},
-    WebSocketStream,
-};
+use tokio::io::AsyncWriteExt;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 pub const SUBPROTOCOL: &str = "ownshop-relay.v1";
 type Resp = Response<Full<Bytes>>;
@@ -122,18 +121,14 @@ async fn handle(mut req: Request<Incoming>, st: Arc<State>) -> Resp {
     let st2 = st.clone();
     tokio::spawn(async move {
         let Ok(up) = on_upgrade.await else { return };
-        let cfg = WebSocketConfig::default()
-            .read_buffer_size(4 * 1024) // 10k idle shops: the 128 KiB default would be 1.2 GB
-            .write_buffer_size(0)        // WsIo flushes one message at a time
-            .max_write_buffer_size(1 << 20)
-            .max_message_size(Some(MAX_WS_MESSAGE))
-            .max_frame_size(Some(MAX_WS_MESSAGE));
-        let mut ws = WebSocketStream::from_raw_socket(TokioIo::new(up), Role::Server, Some(cfg)).await;
+        // No websocket library here: see rawws.rs (a per-session frame buffer that never shrinks was most of the relay's memory).
+        let mut io = TokioIo::new(up);
         if !offered {
-            let _ = ws.close(Some(CloseFrame { code: CloseCode::Policy, reason: format!("subprotocol {SUBPROTOCOL} required").into() })).await;
+            let _ = io.write_all(&close_frame(1008, &format!("subprotocol {SUBPROTOCOL} required"))).await;
+            let _ = io.shutdown().await;
             return;
         }
-        run_session(st2, name, key, ws).await;
+        run_session(st2, name, key, io).await;
     });
     let mut r = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS)
         .header(header::UPGRADE, "websocket").header(header::CONNECTION, "Upgrade").header(header::SEC_WEBSOCKET_ACCEPT, accept);
@@ -165,12 +160,12 @@ fn yamux_config() -> yamux::Config {
     c
 }
 
-async fn run_session<S>(st: Arc<State>, name: String, key: String, ws: WebSocketStream<S>)
+async fn run_session<S>(st: Arc<State>, name: String, key: String, sock: S)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let shared = Arc::new(Shared::default());
-    let io = WsIo::new(ws, shared.clone(), true, Some(Keepalive { ping_every: st.ping_every, idle_timeout: st.idle_timeout }));
+    let io = RawWsIo::new(sock, shared.clone(), Some(Keepalive { ping_every: st.ping_every, idle_timeout: st.idle_timeout }), MAX_WS_MESSAGE);
     let conn = yamux::Connection::new(io, yamux_config(), yamux::Mode::Client);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let session = Session::new(Arc::from(name.as_str()), &st.zone, tx, shared.clone(), &st.hub.limits);

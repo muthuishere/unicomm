@@ -27,3 +27,11 @@ OwnShop AI reaches a shop app that has no public address through a relay (OwnSho
 - Writing our own yamux client: full control (zero-copy frames, native drain), but it is a protocol implementation to maintain and verify for little gain over a 50 us hop.
 - Vendoring and patching the crate's GoAway branch: smaller code, but a fork to track. The frame filter is about 60 lines and keeps upstream untouched.
 - `fastwebsockets` instead of `tokio-tungstenite`: the workspace already depends on tungstenite and the hop is not websocket-bound; revisit if profiles say otherwise.
+
+## Update: the relay side of the shop leg no longer uses tungstenite (memory)
+
+Measured with the relay bench at 1000 shops (256 visitors on 1 KiB, then 32 on 1 MiB), the relay's RSS after load was 278-456 MiB against 237 MiB for the Go reference relay. Cause: tungstenite reads each websocket frame into one per-connection `BytesMut` (`reserve(frame length)`) that it never shrinks, and hashicorp/yamux sends data frames of up to the whole 256 KiB window as one message; every session that had carried a big response kept 0.25 to 1 MiB for good (heap sampling by allocation size: about one 256 KiB to 1 MiB block per session; the allocation stack was `WebSocketContext::read` -> `BytesMut::reserve`). `WsIo.cur` also pinned the last message's block while empty.
+
+Fix: `rawws.rs` is a small RFC 6455 server-side codec under the same contract as `WsIo` (one message per flush, GoAway(normal) filtered, ping/idle keepalive). Payload of a data frame is read straight from the socket into yamux's own frame buffer and unmasked in place, so a session holds a fixed 4 KiB header buffer and nothing else. Same bench, same machine: RSS after load 78-86 MiB (was 278-312), idle sessions 3.7 KiB each (was 16 KiB), throughput and latency unchanged within run-to-run noise. `WsIo` (tungstenite) stays for client-side peers and tests.
+
+Guard: `tests/relay_it.rs::rss_after_load` runs the same phases against the real binary and fails above 50 MiB + 100 KiB per shop (150 MiB at 1000 shops; the tungstenite version measured 350-415 MiB there, the codec 70-90 MiB).
