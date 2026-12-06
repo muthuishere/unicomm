@@ -2,6 +2,8 @@
 
 Status: Proposed (2026-12-06) · Date: 2026-12-06
 
+Later work: gRPC developer tooling is ADR-0025, the MCP gateway ADR-0024, the readiness score ADR-0026.
+
 ## Context
 The networking proposal (docs/proposals/UniComm_Networking_Proposal.md) lists the endpoints UniComm should speak (tcp, udp, unix, npipe, stdio, https, wss, grpc, quic, webtransport) and the serialization formats around them. Until now only HTTPS/WSS/HTTP/3 and the API-to-API proxy existed. The `grpc` branch adds a gRPC client and server, a codec layer with a wire envelope, raw transports, raw QUIC and WebTransport. ADR-0002 says every surface is classified and no PQ claim is blanket, so this ADR records what each protocol actually does and what is not covered. Tests are named from the test files in `mvp/tests/` (they were not re-run for this documentation change; the CLI examples in `mvp/README.md` were run against the built binary on macOS loopback). Anything without a test is marked untested.
 
@@ -14,7 +16,7 @@ PQ column: **PQ** = TLS 1.3 with the UniComm policy (ADR-0020), so X25519MLKEM76
 |---|---|---|---|---|---|---|
 | `https://`, `wss://` (h1/h2) | yes | `unicomm curl` | `unicomm server`, `unicomm proxy PORT` | PQ | `tests/downgrade.rs`, `tests/proxy_it.rs` | browsers and OS curl may not offer the hybrid |
 | HTTP/3 | yes | `unicomm curl --http3` | `unicomm server`, `unicomm proxy --http3` | PQ | `tests/downgrade.rs` | the HTTP/3 front of `proxy` does not carry gRPC; no cnsa2 over QUIC |
-| `grpc://` / gRPC over TLS (h2, ALPN `h2`) | yes, hyper h2, no tonic | `unicomm grpc call\|list\|describe\|health` | `unicomm grpc serve`; gRPC also passes through `unicomm proxy` | PQ (`--insecure-plaintext` / `--h2c` is none, refused under pq-required/cnsa2) | `tests/grpc_client.rs`, `tests/grpc_server.rs`, `tests/proxy_grpc.rs` | compression unsupported (identity only); no grpc-web; no auth or interceptors; macOS loopback only |
+| `grpc://` / gRPC over TLS (h2, ALPN `h2`) | yes, hyper h2, no tonic | `unicomm grpc call\|list\|describe\|health` | `unicomm grpc serve`; gRPC also passes through `unicomm proxy` | PQ (`--insecure-plaintext` / `--h2c` is none, refused under pq-required/cnsa2) | `tests/grpc_client.rs`, `tests/grpc_server.rs`, `tests/proxy_grpc.rs` | compression unsupported (identity only); grpc-web only on the server (ADR-0025); no auth or interceptors; macOS loopback only |
 | `tls://` | yes | `unicomm net send\|ping` | `unicomm net listen` | PQ | `tests/transport.rs`: `tls_echo_negotiates_x25519mlkem768`, `tls_hybrid_default_also_pq`, `pq_required_refuses_classical_only_listener`, `tls_framed_echo` | none known |
 | `tcp://` | yes | `unicomm net` | `unicomm net listen` | none | `tcp_echo_unframed`, `tcp_echo_framed`, `slow_loris_read_timeout`, `connection_limit_applies_backpressure` | plaintext |
 | `udp://` | yes | `unicomm net` | `unicomm net listen` | none | `udp_echo`, `udp_oversize_datagram_dropped` | plaintext |
@@ -34,7 +36,7 @@ One data model (`serde_json::Value`) converts between formats; nothing here chan
 - **Raw.** Opaque bytes; a JSON string is its UTF-8, `{"$base64":"..."}` is those bytes.
 
 ### 3. No tonic: gRPC on hyper h2
-Client and server use hyper's HTTP/2 directly over the crate's own rustls config. Reasons: (a) every connection must run the UniComm TLS policy and report the negotiated group (`* h2 key_exchange=...`), and refuse plaintext under PQ policies before connecting; (b) the same path must serve raw-bytes handlers, reflection v1 and v1alpha, mocks from descriptor sets and a pass-through backend, without generated code or a second TLS stack; (c) `GrpcServer::handle` mounts on any hyper/axum h2 connection. The cost is that tonic features are absent: no compression, no interceptors, no grpc-web, no client-side load balancing.
+Client and server use hyper's HTTP/2 directly over the crate's own rustls config. Reasons: (a) every connection must run the UniComm TLS policy and report the negotiated group (`* h2 key_exchange=...`), and refuse plaintext under PQ policies before connecting; (b) the same path must serve raw-bytes handlers, reflection v1 and v1alpha, mocks from descriptor sets and a pass-through backend, without generated code or a second TLS stack; (c) `GrpcServer::handle` mounts on any hyper/axum h2 connection. The cost is that tonic features are absent: no compression, no interceptors, no grpc-web client, no client-side load balancing. (The server later gained gRPC-Web, a simulator, CRUD tables and an admin API: ADR-0025.)
 
 ### 4. WebTransport on wtransport, one rustls
 `wtransport` is built with `default-features = false, features = ["quinn", "dangerous-configuration"]` and driven by the same quinn `ServerConfig`/`ClientConfig` that raw QUIC uses (`build_with_quic_config`). The dependency tree has one rustls and one quinn (`cargo tree -d` shows no duplicate), and X25519MLKEM768 is negotiated and tested.

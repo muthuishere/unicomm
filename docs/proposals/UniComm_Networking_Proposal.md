@@ -1,14 +1,14 @@
 # UniComm — Networking Library
 ## Standalone engineering proposal
 
-> **Status of this proposal (6 December 2026).** The text below is the original proposal and is kept unchanged except for this table. "Done" means built in `mvp/` and covered by a test named in [ADR-0023](../adr/0023-protocol-and-codec-coverage.md) (macOS loopback only). "Partial" and "not done" say what is missing. Items I could not verify from the code are marked unverified.
+> **Status of this proposal (6 December 2026, updated 7 December 2026).** The text below is the original proposal and is kept unchanged except for this table. "Done" means built in `mvp/` and covered by a test named in [ADR-0023](../adr/0023-protocol-and-codec-coverage.md) (macOS loopback only). "Partial" and "not done" say what is missing. Items I could not verify from the code are marked unverified.
 >
 > | Gate | Status | Evidence and gaps |
 > |---|---|---|
 > | N0 Feasibility | partial | C ABI v2 and five bindings exist (`mvp/bindings`, ADR-0017). The Go no-cgo smoke test and the supported-platform matrix were not checked here (unverified). |
-> | N1 Local core | partial | tcp, udp, unix, stdio and u32 framing done (`tests/transport.rs`, bounded frame/datagram/connection limits). Windows named pipes built but untested; no stdio listener; no cross-language echo test. |
+> | N1 Local core | partial | tcp, udp, unix, stdio and u32 framing done (`tests/transport.rs`: `tcp_echo_framed`, `udp_echo`, `unix_socket_echo`, `stdio_echo_via_cat`, `slow_loris_read_timeout`, `connection_limit_applies_backpressure`; bounded frame/datagram/connection limits). Windows named pipes built but untested; no stdio listener; no cross-language echo test. |
 > | N2 Secure web | partial | HTTPS/WSS, h1/h2, local CA and trust, HTTP/3 and PQ hybrid done. ACME staging and renewal not done (unverified). |
-> | N3 Higher-level protocols | partial | gRPC client and server, raw QUIC and codecs done. WebTransport works UniComm to UniComm only (no browser or Go interop). gRPC has no compression. Arbitrary `.fbs` schemas need `flatc`. |
+> | N3 Higher-level protocols | partial | gRPC client, server (with simulator, CRUD tables, record/replay, REST backend, gRPC-Web; ADR-0025), raw QUIC and codecs done. Streaming, cancellation and ALPN tests exist (`tests/grpc_client.rs`, `tests/quicraw.rs`). No grpc-go or tonic interop run. WebTransport works UniComm to UniComm only (no browser or Go interop). gRPC has no compression. Arbitrary `.fbs` schemas need `flatc`. |
 > | N4 SDKs and browser | partial | Go, Python, TypeScript, C# and Java bindings exist. Browser WASM networking not done (unverified). No Node-native or Rust stable-API release. |
 > | N5 Production hardening | partial | Handshake metrics (`/metrics`) and size/stream/connection bounds exist. OTLP, Grafana dashboards, middleware and the optional gateway as described here are not done; relay and unitunnel are separate products (ADR-0021, ADR-0022). |
 >
@@ -21,11 +21,13 @@
 > | `tcp://`, `udp://` | done | plaintext, labelled as such; `tls://` adds PQ TLS |
 > | `http://`, `https://` | done | `unicomm curl`, `server`, `proxy` |
 > | `ws://`, `wss://` | done | `unicomm curl`, `server` |
-> | `grpc://`, `grpcs://` | done | `unicomm grpc` takes `host:port` (TLS by default), not a `grpc://` URL; no grpc-web |
+> | `grpc://`, `grpcs://` | done | `unicomm grpc` takes `host:port` (TLS by default), not a `grpc://` URL; gRPC-Web on the server only; no compression |
 > | `quic://` | done | `unicomm quic`; cnsa2 unsupported over QUIC |
 > | `webtransport://` | partial | `unicomm quic wt`; no browser or Go interop test |
 >
-> Serialization: JSON, MessagePack, CBOR, Protobuf (descriptors), FlatBuffers (envelope and schemaless wrap) and Raw are done (`unicomm codec`, ADR-0023).
+> Serialization: JSON, MessagePack, CBOR, Protobuf (descriptors), FlatBuffers (envelope and schemaless wrap) and Raw are done (`unicomm codec`, ADR-0023; golden tests in `tests/codec.rs`; arbitrary `.fbs` not supported).
+>
+> **Owner scope change (7 December 2026).** The "Scope exclusions" line below says no MCP, ToolNexus or tool registry. The owner has reversed that for MCP and ToolNexus only: `unicomm mcp` exposes gRPC, HTTP and OpenAPI backends as MCP tools and is built on ToolNexus ([ADR-0024](../adr/0024-mcp-gateway-on-toolnexus.md)). The exclusion text is left as history. Workflows, media server, WebRTC SFU and a general agent runtime stay excluded. Built since the proposal and not in it: gRPC developer tooling ([ADR-0025](../adr/0025-grpc-developer-tooling-serve-simulation-crud-grpc-web.md)) and the readiness check ([ADR-0026](../adr/0026-readiness-score-levels-and-badge.md)).
 
 
 **Version 1.1 (3 December 2026):** adds post-quantum cryptography (decision register row, `[tls.pq]` config, Appendix A).

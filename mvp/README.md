@@ -103,6 +103,38 @@ unicomm grpc describe 127.0.0.1:50051 unicomm.demo.Echo
 unicomm grpc call     127.0.0.1:50051 unicomm.demo.Echo/Say -d '{"text":"hi"}' --policy pq-required   # {"keyExchange":"X25519MLKEM768","text":"hi"}
 unicomm grpc health   127.0.0.1:50051                                # {"status":"SERVING"}
 ```
+**gRPC tooling** (ADR-0025, `docs/guides/grpc.md`, `grpc-server.md`). Pull a schema from what you have, fake it, call it, check it. The commands below were run against the built binary on macOS loopback (output abbreviated). Gaps: compression, bidi record/replay, hot reload of `desc`/`listen`/`policy`/`backend`.
+```sh
+unicomm grpc pull 127.0.0.1:50051 --out api                          # from reflection: api/echo.proto, echo.desc, unicomm-grpc.json
+unicomm grpc pull petstore.json --out pets --crud                    # OpenAPI 3 / Swagger 2 (JSON or YAML, file or URL) -> proto + http mappings + CRUD tables
+unicomm grpc pull --from-json a.json --from-json b.json --name pkg.Msg --service pkg.Svc --method Get --out api   # from JSON samples
+unicomm grpc info pets                                               # services, methods, http mappings, message trees
+unicomm grpc example --config pets/unicomm-grpc.json pets.PetsService/CreatePet --fill   # a ready request JSON
+unicomm grpc serve --config pets/unicomm-grpc.json --simulate --crud --seed 7 --listen 127.0.0.1:50052 --admin 127.0.0.1:50053 --latency 5
+unicomm grpc call 127.0.0.1:50052 --config pets/unicomm-grpc.json pets.PetsService/CreatePet -d '{"name":"rex","age":3}'   # {"age":3,"id":"pet_...","name":"rex"}
+unicomm grpc call 127.0.0.1:50052 --config pets/unicomm-grpc.json --all     # smoke-call every unary method: PASS/FAIL table, exit 1 on a failure (it also creates rows in the CRUD tables)
+unicomm grpc collection add mk 127.0.0.1:50052 pets.PetsService/ListPets --config pets/unicomm-grpc.json   # saved in ./unicomm-grpc-calls.json
+unicomm grpc collection run mk --config pets/unicomm-grpc.json
+curl -s http://127.0.0.1:50053/tables                                # admin API (loopback, plain): /methods /calls /config /connections /tables, POST /verify /reset /reload
+unicomm grpc verify 127.0.0.1:50052 pets.PetsService/CreatePet --admin http://127.0.0.1:50053 --times 1 --match '{"name":"rex"}'   # {"pass":true,...}, exit 0
+```
+Other `grpc serve` switches (see `unicomm grpc serve --help`, covered by `tests/grpc_sim.rs`, not re-run by hand here): `--http-backend URL` / `--map 'pkg.Svc/M=GET /x/{id}'` (REST transcoding), `--chaos` (random errors and real RST_STREAM), `--record DIR` / `--replay DIR`, `--state-file F`, `--no-watch`, `--cors` (gRPC-Web is always on the same port).
+
+**MCP gateway** (ADR-0024, `docs/guides/mcp.md`). Built on toolnexus. Read-only by default; write tools need `--allow-write` or `--allow GLOB`. Credentials are env or `sec:NAME` references, never values.
+```sh
+unicomm mcp list 127.0.0.1:50051                                     # tools, read/write, why hidden
+unicomm mcp call --allow-write 127.0.0.1:50051 unicomm_demo_Echo_Say '{"text":"hi"}'   # {"keyExchange":"X25519MLKEM768","text":"hi"}
+unicomm mcp list openapi:petstore.json                               # OpenAPI as tools (JSON only here)
+unicomm mcp config claude 127.0.0.1:50051                            # a ready `mcpServers` snippet (cursor, vscode too)
+export MCP_TOKEN=...                                                 # never the value on the command line
+unicomm mcp serve --listen 127.0.0.1:8765 --require-token MCP_TOKEN --audit-log mcp-audit.jsonl 127.0.0.1:50051
+```
+**Readiness check** (ADR-0026, `docs/guides/check.md`). Score 0-100, level 0-4, weights are judgement, not calibrated.
+```sh
+unicomm check example.com --json --min-score 80 --min-level 3        # exit 4 when below (reason on stderr: "gate: ...")
+unicomm check example.com --badge pq.svg                             # SVG: "post-quantum | level 3 · score 91"
+unicomm check ssh://host                                             # SSH: banner + KEXINIT only; levels 0-3
+```
 **Codecs** (`docs/guides/codecs.md`). FlatBuffers is the envelope and a schemaless wrap; arbitrary `.fbs` needs flatc.
 ```sh
 echo '{"a":1}' | unicomm codec encode --to msgpack --hex             # 81a16101
