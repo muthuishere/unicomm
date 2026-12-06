@@ -35,6 +35,30 @@ fn wants_html(h: &axum::http::HeaderMap) -> bool {
 }
 const SITE_HTML: &str = include_str!("site.html");
 const PQ_HTML: &str = include_str!("pq.html");
+const METHODOLOGY_HTML: &str = include_str!("methodology.html");
+const OG_PNG: &[u8] = include_bytes!("og.png");
+async fn og_png() -> axum::response::Response {
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")], OG_PNG).into_response()
+}
+fn page_headers(c: &ConnInfo) -> [(header::HeaderName, String); 4] {
+    [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".to_string()),
+     (header::STRICT_TRANSPORT_SECURITY, if c.port != 0 && public() { "max-age=86400".to_string() } else { "max-age=0".to_string() }),
+     (header::ALT_SVC, if c.port == 0 { "clear".to_string() } else { format!("h3=\":{}\"; ma=86400", c.port) })]
+}
+async fn methodology(Extension(c): Extension<ConnInfo>) -> axum::response::Response { (page_headers(&c), METHODOLOGY_HTML).into_response() }
+// pq.<domain>/<host> is a shareable result link: same page, with the host in the title; the page runs the check itself.
+async fn permalink(axum::extract::Path(d): axum::extract::Path<String>, h: axum::http::HeaderMap, uri: axum::http::Uri, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+    let d = d.to_ascii_lowercase();
+    let tld = d.rsplit('.').next().unwrap_or("");
+    let ok = public() && is_pq_host(&h, &uri) && d.len() <= 253 && d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && !d.contains("..")
+        && d.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        && !matches!(tld, "txt" | "ico" | "png" | "jpg" | "json" | "xml" | "html" | "js" | "css" | "map" | "svg" | "webmanifest" | "php" | "env" | "git" | "yml" | "yaml" | "zip" | "sql" | "bak");
+    if !ok { return (axum::http::StatusCode::NOT_FOUND, "not found").into_response(); }
+    let t = format!("{d} post-quantum check | UniComm");
+    let page = PQ_HTML.replacen("<title>Is your site quantum-ready? | UniComm</title>", &format!("<title>{t}</title>"), 1)
+        .replacen("<meta property=\"og:title\" content=\"Is your site quantum-ready?\">", &format!("<meta property=\"og:title\" content=\"{t}\">"), 1);
+    (page_headers(&c), page).into_response()
+}
 // pq.<domain> serves the checker-first landing page; Host (h1) or :authority (h2/h3) decides.
 fn is_pq_host(h: &axum::http::HeaderMap, u: &axum::http::Uri) -> bool {
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string).or_else(|| u.host().map(str::to_string)).unwrap_or_default();
@@ -293,7 +317,7 @@ fn app_router() -> Router {
         .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/metrics", get(metrics))
         .route("/room/{name}", get(room)).route("/site.json", get(site_info));
     let r = playground_routes(r);
-    let r = if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
+    let r = if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/methodology", get(methodology)).route("/og.png", get(og_png)).route("/{domain}", get(permalink)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
     else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) };
     if public() { r.layer(axum::middleware::from_fn(jail_gate)) } else { r }
 }

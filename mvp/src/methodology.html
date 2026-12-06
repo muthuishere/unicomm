@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How the score works | UniComm</title><meta name="description" content="How UniComm grades post-quantum readiness: 60 points for traffic encryption, 40 for the certificate chain.">
+<style>:root{color-scheme:dark;--bg:#07080a;--fg:#f1f3f7;--soft:#aab0bd;--mut:#7b8190;--line:#23262d;--card:#101216;--acc:#8e9bff}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif}main{max-width:780px;margin:0 auto;padding:56px 22px 80px}a{color:var(--acc)}h1{font-size:2.2rem;letter-spacing:-.02em;margin:.2em 0 .4em}h2{margin:2em 0 .5em;font-size:1.25rem}p,li{color:var(--soft)}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:.95rem}th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);color:var(--soft)}th{color:var(--fg)}td:last-child{white-space:nowrap;color:var(--fg)}code{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:.88em}.back{font-size:.9rem}</style></head><body><main>
+<a class="back" href="/">&larr; Back to the checker</a>
+<h1>How the score works</h1>
+<p>Every site gets a score out of 100 and a letter grade. It is built only from what we can observe on the wire: a real TLS handshake and the certificate chain the server presents. It is a readiness signal, not an audit.</p>
+<h2>Traffic encryption: 60 points</h2>
+<table><tr><th>What we see</th><th>Points</th></tr>
+<tr><td>Post-quantum key exchange negotiated (X25519MLKEM768 or another ML-KEM group)</td><td>45</td></tr>
+<tr><td>Classical key exchange only</td><td>0</td></tr>
+<tr><td>TLS 1.3 negotiated</td><td>15</td></tr>
+<tr><td>TLS 1.2 or older</td><td>8</td></tr></table>
+<p>Key exchange protects recorded traffic from being decrypted later by a quantum computer. That is why it carries most of the weight.</p>
+<h2>Certificates: 40 points</h2>
+<table><tr><th>Chain (every certificate the server sends)</th><th>Points</th></tr>
+<tr><td>Post-quantum signatures throughout (ML-DSA, SLH-DSA)</td><td>28</td></tr>
+<tr><td>EC P-384 / P-521 or RSA-3072 and up</td><td>24</td></tr>
+<tr><td>RSA-2048 allowed</td><td>18</td></tr>
+<tr><td>Other classical keys</td><td>2</td></tr>
+<tr><td>Any ECDSA P-256 CA key in the chain, an expired or untrusted chain, SHA-1 or a weak key</td><td>0</td></tr></table>
+<table><tr><th>Leaf certificate lifetime (rotation agility)</th><th>Points</th></tr>
+<tr><td>100 days or less</td><td>12</td></tr><tr><td>101 to 200 days</td><td>8</td></tr><tr><td>201 to 400 days</td><td>4</td></tr><tr><td>Longer</td><td>0</td></tr></table>
+<p>Public CAs cannot issue post-quantum certificates yet, so no public site can score full marks on certificates today. That is expected, and a signature only matters once a quantum computer exists, unlike key exchange.</p>
+<h2>The P-256 CA rule</h2>
+<p>Chrome announced it will stop trusting certificate authority keys that use ECDSA P-256 from 15 March 2027. A chain that includes one gets 0 certificate points, the total is capped at 60, and the chain table flags the certificate. Fix it by asking your CA for a chain with P-384 or RSA CA keys. See the <a href="https://blog.google/security/keeping-https-connections-safe-in-chrome/">Google announcement</a>.</p>
+<h2>Grades</h2>
+<table><tr><th>Grade</th><th>Score</th></tr><tr><td>A+</td><td>97 to 100</td></tr><tr><td>A</td><td>88 to 96</td></tr><tr><td>A-</td><td>82 to 87</td></tr><tr><td>B+</td><td>75 to 81</td></tr><tr><td>B</td><td>65 to 74</td></tr><tr><td>C</td><td>50 to 64</td></tr><tr><td>D</td><td>35 to 49</td></tr><tr><td>F</td><td>0 to 34</td></tr></table>
+<h2>What is not in the score</h2>
+<p>HTTP/3, downgrade behaviour, HSTS, WebSocket and the CNSA 2.0 profile are still tested and shown as checks, but they do not change the number. The same check runs from a terminal: <code>unicomm check your.site</code>.</p>
+</main></body></html>

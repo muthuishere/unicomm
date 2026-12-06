@@ -1,85 +1,142 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Is your site quantum-ready? Free post-quantum check | UniComm</title>
-<meta name="description" content="Check any HTTPS site or API for post-quantum key exchange, and learn why it matters now: harvest-now-decrypt-later, NIST FIPS 203/204/205, NSA CNSA 2.0.">
+<title>Is your site quantum-ready? | UniComm</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237c8cff'/%3E%3Ctext x='32' y='44' font-family='Helvetica,Arial' font-size='38' font-weight='700' text-anchor='middle' fill='white'%3EU%3C/text%3E%3C/svg%3E"><meta name="description" content="Free post-quantum readiness check for any HTTPS site or API."><meta property="og:title" content="Is your site quantum-ready?"><meta property="og:description" content="Free post-quantum TLS check: grade, key exchange and certificate chain."><meta property="og:image" content="https://pq.muthuishere.website/og.png"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image">
 <style>
-:root{--bg:#fff;--s:#f5f6f8;--line:#e4e6ea;--fg:#16181d;--mut:#5b616b;--ok:#1a7f52;--warn:#8a5a00;--bad:#c62a2f;--acc:#2563eb}
-@media(prefers-color-scheme:dark){:root{--bg:#0b0c0e;--s:#14171b;--line:#262a31;--fg:#ececef;--mut:#9ba1ab;--ok:#3fb27f;--warn:#d6a243;--bad:#e5484d;--acc:#4f8cff}}
-*{box-sizing:border-box}body{margin:0;font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
-main{max-width:860px;margin:0 auto;padding:28px 20px 80px}h1{font-size:2rem;line-height:1.2;margin:.2em 0}h2{margin:2em 0 .4em;font-size:1.35rem}h3{margin:1.2em 0 .2em;font-size:1.05rem}
-a{color:var(--acc)}code{background:var(--s);padding:1px 5px;border-radius:5px;font-size:.9em}.mut{color:var(--mut)}
-nav{display:flex;gap:16px;flex-wrap:wrap;font-size:.9rem;margin-bottom:8px}nav a{text-decoration:none}
-.box{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}input,select{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}input{flex:1;min-width:240px}
-button{font:inherit;padding:10px 18px;border:0;border-radius:8px;background:var(--acc);color:#fff;cursor:pointer}button:disabled{opacity:.6}
-.card{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0;background:var(--s)}
-.score{font-size:2.4rem;font-weight:700}.pill{display:inline-block;padding:1px 9px;border-radius:99px;font-size:.8rem;border:1px solid currentColor}
-.pass,.ok{color:var(--ok)}.warn{color:var(--warn)}.fail,.bad{color:var(--bad)}
-table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-ul{padding-left:1.2em}li{margin:.3em 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
-footer{margin-top:3em;font-size:.85rem;color:var(--mut)}
-details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;color:var(--acc)}details.why p{margin:4px 0 0;color:var(--mut)}
-</style></head><body><main>
-<nav><b>UniComm</b><span style="padding:1px 8px;border:1px solid var(--warn);color:var(--warn);border-radius:99px;font-size:.72rem;font-weight:600">v0.1.2 alpha</span><a href="#check">Check</a><a href="#why">Why you should</a><a href="#what">What to use</a><a href="#news">Announcements</a><a href="#papers">Papers</a><a href="#get">Get the tool</a></nav>
-<h1>Is your site quantum-ready?</h1>
-<p class="mut">Paste an HTTPS or WSS address. You get a 0-100 readiness score, what was negotiated, and what to fix first. Free, no sign-up.</p>
-<section id="check"><form class="box" id="f"><input id="u" placeholder="example.com or https://api.example.com" autocomplete="off" aria-label="Site or API address">
-<select id="p" aria-label="Policy"><option value="hybrid">hybrid</option><option value="pq-required">pq-required</option></select><button id="go">Check</button></form>
+:root{color-scheme:dark light;--bg:#07080a;--card:rgba(255,255,255,.035);--line:rgba(255,255,255,.09);--fg:#f6f7f9;--soft:#c9ced8;--mut:#8f97a5;--ok:#4ad295;--warn:#e8b04b;--bad:#ff6369;--acc:#6aa2ff;--acc2:#a78bfa}
+@media(prefers-color-scheme:light){:root{--bg:#fbfbfd;--card:#fff;--line:rgba(0,0,0,.09);--fg:#0b0c0f;--soft:#2b2f38;--mut:#667085;--ok:#13794c;--warn:#8a5a00;--bad:#c62a2f;--acc:#2358d6;--acc2:#6d4fe0}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Display","Inter","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--fg);-webkit-font-smoothing:antialiased}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}code{font:.88em ui-monospace,"SF Mono",Menlo,monospace;background:var(--card);border:1px solid var(--line);padding:1px 6px;border-radius:6px}
+.wrap{max-width:1020px;margin:0 auto;padding:0 28px}
+header{position:sticky;top:0;z-index:5;backdrop-filter:blur(14px);background:color-mix(in srgb,var(--bg) 70%,transparent);border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;height:60px;gap:14px}.brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:-.01em}
+.logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--acc),var(--acc2));display:grid;place-items:center;color:#fff;font-weight:800;font-size:.85rem}
+.ver{font-size:.7rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);padding:2px 9px;border-radius:99px}
+header nav{margin-left:auto;display:flex;gap:24px;font-size:.9rem}header nav a{color:var(--soft)}header nav a:hover{color:var(--fg);text-decoration:none}
+@media(max-width:720px){header nav a:nth-child(n+3){display:none}}
+.hero{padding:96px 0 40px;text-align:center;background:radial-gradient(55% 70% at 50% 0%,color-mix(in srgb,var(--acc) 20%,transparent),transparent 70%)}
+h1{font-size:clamp(2.4rem,6vw,4.1rem);line-height:1.04;letter-spacing:-.035em;margin:0 auto 16px;max-width:12em;font-weight:700}
+h1 em{font-style:normal;background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:1.2rem;color:var(--soft);margin:0 auto 36px;max-width:28em}
+form.box{display:flex;gap:6px;max-width:680px;margin:0 auto;padding:7px;border-radius:16px;border:1px solid var(--line);background:var(--card);box-shadow:0 20px 60px -20px color-mix(in srgb,var(--acc) 40%,transparent)}
+input,select{font:inherit;color:var(--fg);background:transparent;border:0;outline:0;padding:14px 16px;border-radius:10px}input{flex:1;min-width:0;font-size:1.05rem}
+select{border-left:1px solid var(--line);border-radius:0;color:var(--soft);cursor:pointer}select option{color:#000}
+button{font:inherit;font-weight:600;padding:0 28px;border:0;border-radius:11px;color:#fff;cursor:pointer;background:linear-gradient(135deg,var(--acc),var(--acc2))}button:disabled{opacity:.6}
+@media(max-width:560px){form.box{flex-wrap:wrap}select{border:0}button{padding:14px 28px;width:100%}}
+.chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:18px 0 0}.chips button{background:transparent;color:var(--mut);border:1px solid var(--line);font-weight:450;padding:5px 14px;border-radius:99px;font-size:.84rem}.chips button:hover{color:var(--fg);border-color:var(--mut)}
+.fine{color:var(--mut);font-size:.8rem;margin:20px auto 0}
+#out{max-width:900px;margin:32px auto 0;text-align:left}
+.card{border:1px solid var(--line);background:var(--card);border-radius:16px;padding:22px}
+.score{font-size:3rem;font-weight:750;line-height:1;letter-spacing:-.03em}.pill{display:inline-block;padding:3px 12px;border-radius:99px;font-size:.8rem;font-weight:600;border:1px solid currentColor;margin-right:10px}
+.pass,.ok{color:var(--ok)}.warn{color:var(--warn)}.fail,.bad{color:var(--bad)}.skip{color:var(--mut)}
+table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--soft)}th{color:var(--mut);font-weight:600;font-size:.74rem;text-transform:uppercase;letter-spacing:.07em}td:first-child{color:var(--fg)}tr:last-child td{border:0}
+.tw{overflow:auto;padding:6px 10px;border:1px solid var(--line);background:var(--card);border-radius:16px;margin-top:14px}
+details.why{margin-top:5px;font-size:.84em}details.why summary{cursor:pointer;color:var(--acc)}details.why p{margin:4px 0 0;color:var(--mut)}
+section{padding:96px 0 0}.k{font-size:.74rem;font-weight:650;letter-spacing:.12em;text-transform:uppercase;color:var(--acc);margin-bottom:10px}
+h2{font-size:clamp(1.7rem,3.4vw,2.4rem);letter-spacing:-.025em;line-height:1.1;margin:0 0 36px;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px}
+.grid .card h3{margin:0 0 6px;font-size:1.05rem;letter-spacing:-.01em}.grid .card p{margin:0;color:var(--soft);font-size:.95rem;line-height:1.55}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px;margin-top:14px}.steps .card{padding:18px 20px}.steps b{display:block;color:var(--acc);font-size:.8rem;letter-spacing:.08em;margin-bottom:4px}.steps span{color:var(--soft);font-size:.95rem}
+ul.links{list-style:none;margin:0;padding:0}ul.links li{display:flex;gap:16px;padding:15px 2px;border-bottom:1px solid var(--line);align-items:baseline}ul.links li:last-child{border:0}
+.tag{flex:0 0 92px;font-size:.72rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--mut)}ul.links a{color:var(--fg)}ul.links a:hover{color:var(--acc);text-decoration:none}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:800px){.two{grid-template-columns:1fr}}
+.cta{padding:34px;text-align:center;border-radius:20px;border:1px solid var(--line);background:linear-gradient(180deg,var(--card),transparent)}
+pre code{background:none;border:0;padding:0;border-radius:0;font:inherit;color:inherit}pre{display:inline-block;text-align:left;margin:0 0 22px;padding:14px 22px;border-radius:12px;border:1px solid var(--line);background:var(--card);font:.95rem ui-monospace,"SF Mono",Menlo,monospace;color:var(--fg)}
+.btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}.btns a{padding:10px 20px;border-radius:11px;border:1px solid var(--line);color:var(--fg);font-weight:550}.btns a:hover{text-decoration:none;border-color:var(--mut)}.btns a.p{border:0;color:#fff;background:linear-gradient(135deg,var(--acc),var(--acc2))}
+footer{margin:90px 0 44px;padding-top:22px;border-top:1px solid var(--line);color:var(--mut);font-size:.82rem;text-align:center}
+.lead2{color:var(--soft);margin:0 0 20px}.tabs{display:inline-flex;gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--card);margin-bottom:20px}.tabs button{background:transparent;color:var(--mut);padding:8px 20px;border-radius:9px;font-weight:550}.tabs button.on{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff}.pane{text-align:left;max-width:760px;margin:0 auto 22px}.pane pre{display:block;margin:0 0 14px;overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere;cursor:copy;font-size:.88rem;line-height:1.5}.lbl{font-size:.74rem;font-weight:650;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);margin:0 0 6px}.note2{color:var(--mut);font-size:.82rem;margin:0}
+.grade{display:inline-block;margin-left:10px;padding:2px 12px;border-radius:10px;font-weight:700;font-size:1.1rem;background:var(--card);border:1px solid var(--line)}.gA{color:#5fd38d}.gB{color:#9bd35f}.gC{color:#e0b050}.gD{color:#e08a50}.gF{color:#e06060}.split{display:flex;gap:28px;margin:10px 0 4px;flex-wrap:wrap}.split b{margin-left:6px}.cp{position:absolute;top:10px;right:10px;padding:5px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--soft);font-size:.78rem;font-weight:550;cursor:pointer}.cp:hover{color:var(--fg);border-color:var(--mut)}.pane pre{position:relative;padding-right:92px;cursor:auto}.pane pre code{background:none;border:0;padding:0;font:inherit;color:inherit}
+.share{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}.cp2{padding:7px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.85rem;font-weight:550;cursor:pointer;text-decoration:none}.cp2:hover{border-color:var(--mut)}
+.fav{width:16px;height:16px;border-radius:3px;vertical-align:-3px;margin-right:4px}
+</style></head><body>
+<header><div class="wrap"><div class="brand"><div class="logo" aria-hidden="true">U</div>UniComm<span class="ver">v0.1.2 alpha</span></div>
+<nav><a href="#why">Why now</a><a href="#what">What to use</a><a href="#news">Sources</a><a href="#get">Get it</a></nav></div></header>
+<main>
+<div class="hero" id="check"><div class="wrap">
+<h1>Is your site <em>quantum-ready?</em></h1>
+<p class="lead">A free score in seconds. Paste a site or API address.</p>
+<form class="box" id="f"><input id="u" placeholder="example.com" autocomplete="off" aria-label="Site or API address">
+<select id="p" aria-label="Client policy"><option value="hybrid">hybrid</option><option value="pq-required">pq-required</option></select><button id="go">Check</button></form>
+<div class="chips" id="chips"></div>
 <div id="out" aria-live="polite"></div>
-<p class="mut" style="font-size:.85rem">The check connects to the address you give from our server (HTTPS/WSS only, public addresses only, ports 443 and 8443-8446, rate limited). It sends one handshake and a request for the path you give, nothing else. Prototype, not an audit.</p></section>
-
-<h2 id="why">Why you should care now</h2>
+<p class="fine">Public HTTPS and WSS only. Rate limited. A prototype, not an audit.</p>
+</div></div>
+<div class="wrap">
+<section id="why"><div class="k">Why now</div><h2>Recorded today, readable tomorrow.</h2>
 <div class="grid">
-<div class="card"><h3>Harvest now, decrypt later</h3><p>Someone can record your encrypted traffic today and decrypt it once a large enough quantum computer exists. Anything that must stay secret for many years is already exposed to this, however far away that computer is.</p></div>
-<div class="card"><h3>What breaks</h3><p>Shor's algorithm breaks the public-key maths behind RSA, Diffie-Hellman and elliptic curves (the key exchange and signatures in today's TLS). Symmetric ciphers like AES-256 are weakened, not broken.</p></div>
-<div class="card"><h3>The fix is standard and shipping</h3><p>NIST published ML-KEM (key exchange) and ML-DSA and SLH-DSA (signatures) as final standards in August 2024. Hybrid key exchange (X25519MLKEM768) keeps the classical protection too, so turning it on does not weaken anything.</p></div>
-<div class="card"><h3>Deadlines are set</h3><p>US national security systems follow NSA's CNSA 2.0 timeline, and governments are moving procurement to match. If you sell to them, or to anyone who does, expect to be asked.</p></div>
+<div class="card"><h3>Harvest now, decrypt later</h3><p>Traffic recorded today can be decrypted once quantum computers arrive.</p></div>
+<div class="card"><h3>What breaks</h3><p>RSA and elliptic curves. AES-256 holds.</p></div>
+<div class="card"><h3>The fix is final</h3><p>NIST published ML-KEM, ML-DSA and SLH-DSA in 2024.</p></div>
+<div class="card"><h3>Deadlines are set</h3><p>NSA CNSA 2.0 and US memo M-26-15 set the dates.</p></div>
 </div>
-<h3>What to do this week</h3>
-<ol><li>Run the check above on your public site and API.</li><li>If the key exchange is classical, enable hybrid ML-KEM in your TLS terminator or CDN (many already support it).</li><li>List where you use RSA/ECC signatures and long-lived keys: that is the longer migration.</li><li>Use <code>pq-required</code> where a downgrade to classical must be impossible.</li></ol>
+<div class="steps">
+<div class="card"><b>01</b><span>Check your site</span></div>
+<div class="card"><b>02</b><span>Turn on hybrid ML-KEM</span></div>
+<div class="card"><b>03</b><span>Inventory your RSA and ECC keys</span></div>
+<div class="card"><b>04</b><span>Use pq-required where downgrade is unacceptable</span></div>
+</div></section>
 
-<h2 id="what">What to use</h2>
-<ul><li><b>ML-KEM</b> (FIPS 203, from CRYSTALS-Kyber): key exchange. 768 is the common choice; 1024 is what CNSA 2.0 asks for.</li>
-<li><b>ML-DSA</b> (FIPS 204, from CRYSTALS-Dilithium): signatures. <b>SLH-DSA</b> (FIPS 205, from SPHINCS+): hash-based signatures.</li>
-<li><b>hybrid</b>: post-quantum and classical together; classical clients still connect. <b>pq-required</b>: classical clients are refused. <b>cnsa2</b>: ML-KEM-1024 only, aligned to NSA CNSA 2.0 (an alignment target, not a certification).</li></ul>
+<section id="what"><div class="k">What to use</div><h2>Three standards, three policies.</h2>
+<div class="tw"><table><tbody>
+<tr><td><b>ML-KEM</b></td><td>FIPS 203</td><td>Key exchange</td></tr>
+<tr><td><b>ML-DSA</b></td><td>FIPS 204</td><td>Signatures</td></tr>
+<tr><td><b>SLH-DSA</b></td><td>FIPS 205</td><td>Hash-based signatures</td></tr>
+<tr><td><b>hybrid</b></td><td>policy</td><td>Post-quantum plus classical. Old clients still connect.</td></tr>
+<tr><td><b>pq-required</b></td><td>policy</td><td>Classical clients refused. No downgrade.</td></tr>
+<tr><td><b>cnsa2</b></td><td>policy</td><td>ML-KEM-1024 only. NSA CNSA 2.0 target.</td></tr>
+</tbody></table></div></section>
 
-<h2 id="news">Announcements and guidance</h2>
-<ul>
-<li><a href="https://www.nsa.gov/Press-Room/News-Highlights/Article/Article/3148990/nsa-releases-future-quantum-resistant-qr-algorithm-requirements-for-national-se/">NSA: CNSA 2.0, quantum-resistant algorithm requirements for national security systems</a> (2022)</li>
-<li><a href="https://www.nist.gov/news-events/news/2024/08/nist-releases-first-3-finalized-post-quantum-encryption-standards">NIST releases the first 3 finalized post-quantum encryption standards</a> (Aug 2024)</li>
-<li><a href="https://www.whitehouse.gov/wp-content/uploads/2026/06/M-26-15-Execution-of-the-Migration-to-Post-Quantum-Cryptography.pdf">White House memo M-26-15: Execution of the Migration to Post-Quantum Cryptography</a> (Jun 2026)</li>
-<li><a href="https://content.govdelivery.com/accounts/USDHSCISA/bulletins/4284027">CISA and G7 Cyber Security Working Group: Post-Quantum Era Call to Action</a></li>
-<li><a href="https://quantumcomputingreport.com/nsa-advises-immediate-acceleration-of-post-quantum-cryptography-transition-ahead-of-2027-cnsa-2-0-procurement-mandate/">NSA advises immediate acceleration of the PQC transition ahead of the 2027 CNSA 2.0 procurement date</a> (press coverage of the Dec 2026 advisory; read the NSA document itself for the exact requirements)</li>
-</ul>
+<section id="news"><div class="k">Sources</div><h2>Read the originals.</h2>
+<div class="card" style="padding:8px 24px"><ul class="links">
+<li><span class="tag">NSA</span><a href="https://www.nsa.gov/Press-Room/News-Highlights/Article/Article/3148990/nsa-releases-future-quantum-resistant-qr-algorithm-requirements-for-national-se/">CNSA 2.0 requirements</a></li>
+<li><span class="tag">NIST</span><a href="https://www.nist.gov/news-events/news/2024/08/nist-releases-first-3-finalized-post-quantum-encryption-standards">First 3 post-quantum standards finalised</a></li>
+<li><span class="tag">White House</span><a href="https://www.whitehouse.gov/wp-content/uploads/2026/06/M-26-15-Execution-of-the-Migration-to-Post-Quantum-Cryptography.pdf">Memo M-26-15: migration to post-quantum cryptography</a></li>
+<li><span class="tag">CISA / G7</span><a href="https://content.govdelivery.com/accounts/USDHSCISA/bulletins/4284027">Post-Quantum Era Call to Action</a></li>
+<li><span class="tag">Press</span><a href="https://quantumcomputingreport.com/nsa-advises-immediate-acceleration-of-post-quantum-cryptography-transition-ahead-of-2027-cnsa-2-0-procurement-mandate/">NSA advisory, Dec 2026 (coverage)</a></li>
+</ul></div>
+<div class="two" style="margin-top:14px"><div class="card" style="padding:8px 24px"><ul class="links">
+<li><span class="tag">Paper</span><a href="https://arxiv.org/abs/quant-ph/9508027">Shor, 1994</a></li>
+<li><span class="tag">Paper</span><a href="https://eprint.iacr.org/2017/634">CRYSTALS-Kyber</a></li>
+<li><span class="tag">Paper</span><a href="https://eprint.iacr.org/2017/633">CRYSTALS-Dilithium</a></li></ul></div>
+<div class="card" style="padding:8px 24px"><ul class="links">
+<li><span class="tag">NIST</span><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203 ML-KEM</a></li>
+<li><span class="tag">NIST</span><a href="https://csrc.nist.gov/pubs/fips/204/final">FIPS 204 ML-DSA</a></li>
+<li><span class="tag">NIST</span><a href="https://csrc.nist.gov/pubs/fips/205/final">FIPS 205 SLH-DSA</a></li></ul></div></div></section>
 
-<h2 id="papers">Research papers and standards</h2>
-<ul>
-<li>Shor, <a href="https://arxiv.org/abs/quant-ph/9508027">Polynomial-Time Algorithms for Prime Factorization and Discrete Logarithms on a Quantum Computer</a> (1994)</li>
-<li>Bos et al., <a href="https://eprint.iacr.org/2017/634">CRYSTALS-Kyber: a CCA-secure module-lattice-based KEM</a></li>
-<li>Ducas et al., <a href="https://eprint.iacr.org/2017/633">CRYSTALS-Dilithium: a lattice-based digital signature scheme</a></li>
-<li>NIST <a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203 (ML-KEM)</a>, <a href="https://csrc.nist.gov/pubs/fips/204/final">FIPS 204 (ML-DSA)</a>, <a href="https://csrc.nist.gov/pubs/fips/205/final">FIPS 205 (SLH-DSA)</a></li>
-<li><a href="https://csrc.nist.gov/projects/post-quantum-cryptography">NIST Post-Quantum Cryptography project</a></li>
-</ul>
-
-<h2 id="get">Get the tool</h2>
-<p>Run the same check from your terminal or CI (exit code 4 on fail):</p>
-<p><code>unicomm check https://your.site --policy pq-required</code></p>
-<p><a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.2">Download v0.1.2</a> (macOS, Linux, Windows; pre-release, unsigned) · <a href="https://muthuishere.github.io/unicomm/">Docs</a> · <a href="https://github.com/muthuishere/unicomm">Source (Apache-2.0)</a> · <a href="https://muthuishere.website">Full demo: streaming, HTTP/3, chat, request runner</a></p>
-<footer>UniComm is a prototype: not audited, not certified. Links above are to the original publishers; this page summarises, it does not replace them.</footer>
-</main>
+<section id="get"><div class="cta"><div class="k">Get it</div><h2 style="margin-bottom:8px">Install and run in a minute.</h2>
+<p class="lead2">One binary: <code>unicomm</code>. Pick your system.</p>
+<div class="tabs" role="tablist"><button type="button" data-os="mac" class="on">macOS</button><button type="button" data-os="linux">Linux</button><button type="button" data-os="win">Windows</button></div>
+<div class="pane" id="os-mac"><div class="lbl">Install</div><pre><code>curl -fsSL https://github.com/muthuishere/unicomm/releases/download/v0.1.2/install.sh | sh -s -- --version 0.1.2</code></pre><div class="lbl">Run</div><pre><code>unicomm check https://your.site</code></pre></div>
+<div class="pane" id="os-linux" hidden><div class="lbl">Install</div><pre><code>curl -fsSL https://github.com/muthuishere/unicomm/releases/download/v0.1.2/install.sh | sh -s -- --version 0.1.2</code></pre><div class="lbl">Run</div><pre><code>unicomm check https://your.site</code></pre></div>
+<div class="pane" id="os-win" hidden><div class="lbl">Install (Command Prompt)</div><pre><code>curl.exe -fsSLO https://github.com/muthuishere/unicomm/releases/download/v0.1.2/install.cmd &amp;&amp; install.cmd --version 0.1.2</code></pre><div class="lbl">Run (new window)</div><pre><code>unicomm check https://your.site</code></pre><p class="note2">Not yet tested on a real Windows machine.</p></div>
+<div class="btns"><a class="p" href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.2">All downloads</a><a href="https://muthuishere.github.io/unicomm/">Docs</a><a href="https://github.com/muthuishere/unicomm">Source</a><a href="https://muthuishere.website">Full demo</a></div></div></section>
+<footer>UniComm is a prototype. Not audited, not certified.</footer>
+</div></main>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function norm(v){v=v.trim();if(!v)return"";if(!/^[a-z]+:\/\//i.test(v))v="https://"+v;return v}
-function score(d){const s=d.summary||{pass:0,warn:0,fail:0},n=s.pass+s.warn+s.fail;return n?Math.round((s.pass+.5*s.warn)/n*100):null}
+function score(d){if(d.score)return d.score.total;const s=d.summary||{pass:0,warn:0,fail:0},n=s.pass+s.warn+s.fail;return n?Math.round((s.pass+.5*s.warn)/n*100):null}
 const CK_INFO={"reachable": "Opens a normal TLS connection to the address. If this fails nothing else can be tested: the host is down, blocked, or not serving TLS on that port.", "tls-version": "TLS is the encryption layer under HTTPS. Version 1.3 is required for post-quantum key exchange; 1.2 and older cannot carry ML-KEM.", "kx-hybrid": "Key exchange agrees on the secret key for the connection. Hybrid (X25519MLKEM768) combines classical X25519 with post-quantum ML-KEM-768, so an attacker who records traffic today cannot decrypt it later with a quantum computer. This is the main thing to have.", "kx-pq-required": "Tests a client that offers ONLY the post-quantum group. If the server accepts it, post-quantum clients get protection with no classical fallback needed.", "classical-downgrade": "Tests a client that offers ONLY classical X25519. If the server accepts it, an attacker who can tamper with the connection could strip the post-quantum offer and force the weaker key exchange. Hybrid servers accept this on purpose for old clients; a pq-required listener refuses it.", "kx-mlkem1024": "ML-KEM-1024 is the stronger parameter set the NSA requires (CNSA 2.0) for national security systems. Browsers do not offer it, so public sites normally skip it. Only matters if you sell to those systems.", "tls-cipher": "The cipher encrypts the data after the key is agreed. AES-256-GCM is what CNSA 2.0 asks for; AES-256 is considered safe against quantum attack (Grover only halves its strength).", "cert-signature": "The certificate proves the server is who it says. Its signature (ECDSA, RSA) is classical, and a quantum computer could forge it, but only an attacker present live during the connection can use that. Post-quantum certificates (ML-DSA) are not yet trusted by browsers or public CAs, so this is a later step. For CNSA 2.0 transition use P-384 with SHA-384.", "cert-expiry": "Days until the certificate stops being valid. Short-lived certificates are normal (Lets Encrypt issues 90 days); automate renewal.", "cert-trust": "Whether a client using the normal system trust roots would accept the certificate chain and host name. A failure means browsers show a warning.", "alt-svc": "The Alt-Svc header tells browsers this site also speaks HTTP/3. Without it browsers stay on HTTP/2 over TCP.", "http3": "Tests a real HTTP/3 (QUIC, UDP) handshake and shows which key exchange it used. HTTP/3 needs UDP 443 open in the firewall.", "hsts": "HSTS tells browsers to always use HTTPS for this host, which blocks downgrade to plain HTTP. Production sites should send max-age=31536000 or more. A demo may turn it off on purpose.", "wss": "Tests a WebSocket upgrade over TLS (wss://). Only checked when you pass a wss:// address."};function ckInfo(id){const t=CK_INFO[id];return t?'<details class="why"><summary>What this means</summary><p>'+t+"</p></details>":""}
 function render(d){const sc=score(d),s=d.summary||{},pq=!!d.post_quantum,v=pq?(s.fail>0?["warn","Partly ready"]:["ok","Ready"]):["bad","Not ready"];
- let h='<div class="card"><div class="mut">'+esc(d.target||"")+'</div><span class="pill '+v[0]+'">'+v[1]+'</span> <span class="score">'+(sc==null?"-":sc)+'</span><span class="mut"> / 100</span><p>'+(pq?"A post-quantum key exchange was negotiated.":"No post-quantum key exchange was negotiated.")+' '+s.pass+' pass, '+s.warn+' warn, '+s.fail+' fail.</p></div>';
+ let h='<div class="card"><div class="mut">'+favImg(d)+esc(d.target||"")+'</div><span class="pill '+v[0]+'">'+v[1]+'</span> <span class="score">'+(sc==null?"-":sc)+'</span><span class="mut"> / 100</span>'+(d.score?' <span class="grade g'+esc(d.score.grade[0])+'">'+esc(d.score.grade)+'</span>':'')+'<p>'+(pq?"A post-quantum key exchange was negotiated.":"No post-quantum key exchange was negotiated.")+' '+s.pass+' pass, '+s.warn+' warn, '+s.fail+' fail.</p>'+(d.score?'<div class="split"><div><span class="mut">Traffic encryption</span> <b>'+d.score.traffic+' / '+d.score.traffic_max+'</b></div><div><span class="mut">Certificates</span> <b>'+d.score.certificates+' / '+d.score.certificates_max+'</b></div></div><p class="mut">How this is scored: <a href="/methodology">methodology</a></p>':'')+shareBar(d)+'</div>';
+ if(d.chain&&d.chain.length)h+='<div class="card"><b>Certificate chain</b><table><thead><tr><th>Role</th><th>Name</th><th>Key</th><th>Signature</th><th>Lifetime</th></tr></thead><tbody>'+d.chain.map(r=>'<tr><td>'+esc(r.role)+'</td><td>'+esc(r.name)+(r.p256_ca?' <span class="bad">P-256 CA: Chrome distrusts from 15 Mar 2027</span>':'')+'</td><td>'+esc(r.key)+'</td><td>'+esc(r.signature)+'</td><td>'+r.lifetime_days+' d</td></tr>').join("")+'</tbody></table></div>';
  h+='<div class="card"><table><thead><tr><th>Check</th><th>Status</th><th>Detail</th><th>Fix</th></tr></thead><tbody>'+d.checks.map(c=>'<tr><td>'+esc(c.label)+'</td><td class="'+esc(c.status)+'">'+esc(c.status)+'</td><td>'+esc(c.detail||"")+ckInfo(c.id)+'</td><td>'+esc(c.fix||"")+'</td></tr>').join("")+'</tbody></table></div>';
  return h+'<p class="mut">Same check from a terminal: <code>unicomm check '+esc(d.target||"")+'</code></p>'}
+function favImg(d){const m=/^https?:\/\/([a-z0-9.-]+)(:\d+)?\/?/i.exec(d.target||"");if(!m)return"";return '<img class="fav" alt="" width="16" height="16" src="https://'+esc(m[1])+(m[2]?esc(m[2]):"")+'/favicon.ico" referrerpolicy="no-referrer" onerror="this.remove()"> '}
+function plink(d){const m=/^https?:\/\/([a-z0-9.-]+)(:\d+)?\/?$/i.exec(d.target||"");return m&&m[1].indexOf(".")>0&&!m[2]?location.origin+"/"+m[1].toLowerCase():""}
+function shareBar(d){const l=plink(d);if(!l)return"";return '<div class="share"><button type="button" class="cp2" data-l="'+esc(l)+'">Copy link</button><a class="cp2" target="_blank" rel="noopener" href="https://www.linkedin.com/sharing/share-offsite/?url='+encodeURIComponent(l)+'">Share on LinkedIn</a><span class="mut">'+esc(l.replace(/^https?:\/\//,""))+'</span></div>'}
+document.addEventListener("click",function(e){const b=e.target.closest&&e.target.closest("button.cp2");if(!b)return;const l=b.dataset.l,ok=function(){b.textContent="Link copied";setTimeout(function(){b.textContent="Copy link"},1600)};if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(l).then(ok,function(){prompt("Copy this link",l)});else prompt("Copy this link",l)});
+function permalink(u){const m=/^https:\/\/([a-z0-9.-]+)\/?$/i.exec(u);if(m&&m[1].indexOf(".")>0&&$("p").value==="hybrid"&&/^https?:/.test(location.protocol)){history.replaceState(null,"","/"+m[1].toLowerCase()+"#check");document.title=m[1]+" post-quantum check | UniComm"}else history.replaceState(null,"","#check?url="+encodeURIComponent(u)+"&policy="+$("p").value)}
 async function run(){const u=norm($("u").value);if(!u)return;$("u").value=u;const o=$("out"),b=$("go");b.disabled=true;o.innerHTML='<p class="mut">Checking '+esc(u)+'…</p>';
- history.replaceState(null,"","#check?url="+encodeURIComponent(u)+"&policy="+$("p").value);
- try{const r=await fetch("/api/check?url="+encodeURIComponent(u)+"&policy="+encodeURIComponent($("p").value),{cache:"no-store"}),d=await r.json();
+ permalink(u);
+ try{const r=await fetch("/api/check?url="+encodeURIComponent(u)+"&policy="+encodeURIComponent($("p").value),{cache:"no-store"}),tx=await r.text();let d=null;try{d=JSON.parse(tx)}catch(e){}
+  if(!d){o.innerHTML='<div class="card"><b>The checker is not available on this address.</b> It runs over HTTPS on the live site (status '+r.status+'). On plain HTTP only the page is served.</div>';b.disabled=false;return}
   o.innerHTML=d&&Array.isArray(d.checks)?render(d):'<div class="card"><b>Could not check this address.</b> '+esc((d&&(d.error||d.message))||"No result.")+'</div>'}
  catch(e){o.innerHTML='<div class="card"><b>Could not reach the checker.</b> '+esc(e)+'</div>'}b.disabled=false}
 $("f").addEventListener("submit",e=>{e.preventDefault();run()});
-if(!location.hash||location.hash==="#"){history.replaceState(null,"","#check");$("check").scrollIntoView();$("u").focus()}
+const PD=location.pathname.length>1&&/^\/[a-z0-9.-]+\.[a-z0-9-]+$/i.test(location.pathname)?location.pathname.slice(1):"";
+if(PD){$("u").value=PD;run();$("check").scrollIntoView()}else if(!location.hash||location.hash==="#"){history.replaceState(null,"","#check");$("check").scrollIntoView();$("u").focus()}
 (function(){const h=location.hash,i=h.indexOf("?");if(i<0)return;const q=new URLSearchParams(h.slice(i+1));if(q.get("url")){$("u").value=q.get("url");if(q.get("policy"))$("p").value=q.get("policy");run()}})();
-</script></body></html>
+</script>
+<script>(function(){var c=document.getElementById("chips");["muthuishere.website","example.com","cloudflare.com","google.com","github.com"].forEach(function(h){var b=document.createElement("button");b.type="button";b.textContent=h;b.onclick=function(){document.getElementById("u").value=h;document.getElementById("f").requestSubmit()};c.appendChild(b)});var tb=document.querySelectorAll(".tabs button");function show(o){tb.forEach(function(x){x.classList.toggle("on",x.dataset.os===o)});["mac","linux","win"].forEach(function(k){document.getElementById("os-"+k).hidden=k!==o})}tb.forEach(function(x){x.onclick=function(){show(x.dataset.os)}});var pl=(navigator.userAgent||"").toLowerCase();show(pl.indexOf("win")>=0?"win":(pl.indexOf("linux")>=0&&pl.indexOf("android")<0)?"linux":"mac");document.querySelectorAll(".pane pre").forEach(function(p){var t=p.innerText.trim(),b=document.createElement("button");b.type="button";b.className="cp";b.textContent="Copy";b.onclick=function(){var ok=function(){b.textContent="Copied";setTimeout(function(){b.textContent="Copy"},1600)};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok,function(){b.textContent="Press Ctrl+C"})}else{var r=document.createRange();r.selectNodeContents(p.firstChild);var q=getSelection();q.removeAllRanges();q.addRange(r);try{document.execCommand("copy");ok()}catch(e){b.textContent="Press Ctrl+C"}}};p.appendChild(b)})})()</script>
+</body></html>
