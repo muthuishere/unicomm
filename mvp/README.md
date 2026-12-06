@@ -5,7 +5,7 @@ listener and per request: `hybrid` (DEFAULT: X25519MLKEM768 first, classical fal
 `pq-required` (X25519MLKEM768 only, fail closed with PQ_REQUIRED), `cnsa2` (MLKEM1024 + AES-256 + ML-DSA-87/P-384, TCP only),
 `classical` (explicit opt-in for legacy interop and benchmarking).
 
-## Server: `pq-mvp`
+## Server: `unicomm server`
 | Port | Plain HTTP + ws | HTTPS h1/h2 + WSS | HTTP/3 (UDP) | Key exchange | Default? |
 |---|---|---|---|---|---|
 | **8443** | — | yes | yes | policy **hybrid** (X25519MLKEM768 first, classical accepted and logged); `--policy NAME` overrides (cnsa2: no UDP) | **always on** |
@@ -17,7 +17,7 @@ listener and per request: `hybrid` (DEFAULT: X25519MLKEM768 first, classical fal
 Every handshake is logged with its group and `post_quantum`, so classical clients on :8443 are visible. Ports 8088 and 8444 are for side-by-side comparison only and never run by default.
 
 ## Local console: plain HTTP, no certificate needed
-`pq-mvp` also starts a console on **http://localhost:<random port 21118-21218>/** (printed at start; `--ui-port N` pins it, `--ui-port 0` turns it off). It binds 127.0.0.1 only. It serves the same UI plus **Request any URL**: method, URL, headers, body, policy, HTTP/3, CA file and timeout, run through the core library (`POST /api/request`, same options and response as `uni_request_json`). It works against any host, for example `https://cloudflare.com/cdn-cgi/trace`. The API refuses a request unless the Host is localhost and the Content-Type is `application/json`, so other websites can't drive it from your browser. ADR-0010 (TLS everywhere) still applies to every service hop; this is a loopback-only developer console.
+`unicomm server` also starts a console on **http://localhost:<random port 21118-21218>/** (printed at start; `--ui-port N` pins it, `--ui-port 0` turns it off). It binds 127.0.0.1 only. It serves the same UI plus **Request any URL**: method, URL, headers, body, policy, HTTP/3, CA file and timeout, run through the core library (`POST /api/request`, same options and response as `uni_request_json`). It works against any host, for example `https://cloudflare.com/cdn-cgi/trace`. The API refuses a request unless the Host is localhost and the Content-Type is `application/json`, so other websites can't drive it from your browser. ADR-0010 (TLS everywhere) still applies to every service hop; this is a loopback-only developer console.
 
 ## Certificates on your machine: `unicerts` (Go CLI, `mvp/tools/unicerts`)
 `unicerts` is the certificate CLI. It is separate from UniComm, the Rust library. Build it with `cd mvp/tools/unicerts && go build -o ../../target/unicerts .` (Go 1.24+, standard library only). Cross-compile it with `GOOS=linux|windows|darwin`.
@@ -48,7 +48,7 @@ Chrome, Edge and Safari read the OS store. It needs sudo (admin on Windows). Res
 Install (one of):
 ```sh
 install/install.sh [--setup]                # macOS / Linux
-install\install.cmd [-Setup]                # Windows cmd   (or: powershell install\install.ps1 -Setup)
+install\install.cmd [--setup]                # Windows cmd   
 ```
 `--setup` = `ca init` + `trust install` (sudo/UAC) + `cert issue localhost 127.0.0.1 ::1`. Uninstall: `install.sh --uninstall [--purge]`.
 
@@ -63,12 +63,12 @@ unicomm doctor
 ```
 Home: `~/.unicomm` (or `$UNICOMM_HOME`). Local-CA certificates only work where the CA is trusted (dev, staging, internal mTLS). Public domains use Let's Encrypt.
 
-### API-to-API: `unicomm serve` and `unicomm connect` (prototype, [docs/api-to-api.md](../docs/api-to-api.md))
+### API-to-API: `unicomm proxy` and `unicomm proxy` (prototype, [docs/api-to-api.md](../docs/api-to-api.md))
 Put post-quantum TLS in front of an existing plain-HTTP API, or let a legacy client reach a remote one over PQ TLS, without changing either program:
 ```sh
-unicomm serve --listen 0.0.0.0:8446 --upstream http://127.0.0.1:8080 --policy pq-required --cert fullchain.pem --key key.pem [--client-ca ca.pem] [--http3] [--metrics-path /_unicomm/metrics]
-unicomm connect --listen 127.0.0.1:9000 --to https://api.example:8446 --policy pq-required [--cacert ca.pem] [--cert c.pem --key k.pem]
-unicomm serve --tcp --upstream 127.0.0.1:5432 …      # any TCP service; pair with: unicomm connect --tcp --to host:8446 …
+unicomm proxy http://127.0.0.1:8080 --listen 0.0.0.0:8446 --policy pq-required --cert fullchain.pem --key key.pem [--client-ca ca.pem] [--http3] [--metrics-path /_unicomm/metrics]
+unicomm proxy https://api.example:8446 --listen 127.0.0.1:9000 --policy pq-required [--cacert ca.pem] [--cert c.pem --key k.pem]
+unicomm proxy --tcp 127.0.0.1:5432 …      # any TCP service; pair with: unicomm proxy --tcp --connect host:8446 …
 ```
 `serve`: HTTP/1.1 + h2 (+ HTTP/3), WebSocket and SSE passthrough, adds `X-Forwarded-For/Proto` and `X-UniComm-Key-Exchange` / `X-UniComm-PQ` to the upstream request and strips any client-sent `X-UniComm-*`, one JSON log line per handshake, optional mTLS. `connect` with `pq-required` refuses a server that negotiates classical (502, `PQ_REQUIRED`, logged). Limits: the plain legs are unencrypted (loopback/private network only), no connection pooling, no gRPC, no auth or rate limiting; see the doc. Test: `cargo test --release --test proxy_it -- --nocapture` (starts a tiny upstream plus real serve/connect processes).
 
@@ -82,10 +82,10 @@ Prototype, not audited. Standards mapping (FIPS 203, FIPS 204, CNSA 2.0), format
 ## TLS policy (MVP 0.3)
 - **Policy:** configurable on every listener, client, the C ABI and every binding; default `hybrid`. Use `pq-required` (or `cnsa2`) where downgrade is forbidden, e.g. NSA advisory PP-26-4956 (Dec 2026): "exclusively use the approved cryptography profile". `profile: "default"` is an alias of `hybrid`.
 - **Policies:** `hybrid` = X25519MLKEM768, X25519, secp256r1, secp384r1 (TLS 1.3, 1.2 allowed over TCP). `pq-required` = X25519MLKEM768 only (RFC 10024). `classical` = X25519, secp256r1, secp384r1. `cnsa2` = MLKEM1024 only, TLS_AES_256_GCM_SHA384, and ML-DSA-87 certificates where the stack allows (ADR-0016). It is for NSS and native/internal links; browsers can't do it. The bindings accept `policy: "cnsa2"`. `pq-mvp --profile cnsa2` adds a cnsa2 listener on **:8445** (MLKEM1024, TLS13_AES_256_GCM_SHA384, an ML-DSA-87 leaf under the P-384 root).
-- **Certificates:** ECDSA P-384/SHA-384 roots and leaves, with an ML-DSA path (ADR-0015). The pq-mvp server and `unicomm ca init` / `cert issue` / `ca rotate` all issue P-384. Run `unicomm cbom` to find older P-256 certificates and reissue them.
+- **Certificates:** ECDSA P-384/SHA-384 roots and leaves, with an ML-DSA path (ADR-0015). The `unicomm server` and `unicomm cert setup` / `cert issue` / `ca rotate` all issue P-384. Run `unicomm cbom` to find older P-256 certificates and reissue them.
 - **Inventory (CBOM):** `unicomm cbom [--json] [--scan host:port …] [--dir DIR …]`. It covers local certificates plus live TLS endpoints, checked against CNSA 2.0. `--json` = CycloneDX 1.6. Exit 4 on any HIGH finding (ADR-0018).
 - **Validator:** `unicomm check <target> [--json] [--policy hybrid|pq-required] [--ws /path] [--max N] [--timeout S] [--allow-private]`. The target is an https/wss URL, `host[:port]` or a local folder (repo, agent skill, MCP server). For an endpoint it runs separate handshakes (hybrid, PQ-only, classical-only, MLKEM1024) and reports TLS version, cipher, certificate signature/key/expiry/trust, Alt-Svc plus a QUIC handshake and its group, HSTS and an optional WSS upgrade, each as PASS/WARN/FAIL/INFO with a one-line fix. Accepting a classical-only client is WARN under `hybrid` and FAIL under `pq-required`; no PQ key exchange is FAIL under both. A classical certificate signature is INFO (PQ certificates are not yet browser-trusted). Folder mode lists URLs, flags `http://` and `ws://`, runs string-match heuristics for classical crypto (RSA/ECDSA keygen, X25519-only curve configs, `tls.Config` without X25519MLKEM768: heuristics, not a code analysis), runs the cbom inventory and probes up to `--max` (default 20) https endpoints (private addresses skipped unless `--allow-private`). `--json` prints `{"target","checks":[{"id","label","status","detail","fix"}],"summary":{"pass","warn","fail"},"post_quantum"}`; status is `pass|warn|fail|skip` (info and skipped checks are both `skip`). Exit 4 on any FAIL. Prototype, not audited.
-- **Web tools (public mode only):** `pq-mvp --public` also serves `GET /api/check?url=&policy=`, `POST /api/request` (JSON: url, method, headers, body, policy, protocol auto|h1|h2|h3|ws), `GET /api/cbom?url=` and `GET /api/compare?url=`. SSRF guard on all of them: https/wss only, ports 443 and 8443-8446, the host is resolved once, every address must be public (private, loopback, link-local, CGNAT, metadata, multicast, reserved refused, v4 and v6) and the connection goes to that validated IP; 10 s timeout, 3 runs at once globally, 20 requests per minute per IP (IPv6 per /64), response bodies capped at 256 KiB. Refusals are HTTP 400 `{"ok":false,"error_code":"REFUSED"}`, 429 `RATE_LIMITED`, 503 `BUSY`.
+- **Web tools (public mode only):** `unicomm server --public` also serves `GET /api/check?url=&policy=`, `POST /api/request` (JSON: url, method, headers, body, policy, protocol auto|h1|h2|h3|ws), `GET /api/cbom?url=` and `GET /api/compare?url=`. SSRF guard on all of them: https/wss only, ports 443 and 8443-8446, the host is resolved once, every address must be public (private, loopback, link-local, CGNAT, metadata, multicast, reserved refused, v4 and v6) and the connection goes to that validated IP; 10 s timeout, 3 runs at once globally, 20 requests per minute per IP (IPv6 per /64), response bodies capped at 256 KiB. Refusals are HTTP 400 `{"ok":false,"error_code":"REFUSED"}`, 429 `RATE_LIMITED`, 503 `BUSY`.
 - **Release signing:** `unicomm sign keygen | pubkey | sign <file> | verify <file>`. These are ML-DSA-87 detached signatures written to `<file>.sig` (ADR-0019). Keys live in `$UNICOMM_HOME/signing` (0600). Never print the key.
 - **Live detection:** the server logs one JSON line per handshake and serves Prometheus metrics at `https://localhost:8443/metrics`: `unicomm_handshakes_total{group,cipher,proto,policy,pq}` and `unicomm_handshake_refused_total{reason,policy}` (ADR-0018).
 - **Library, C ABI v2** (`include/unicomm.h`, ADR-0017; `uni_abi_version()` returns 2): `uni_request_json(opts_json, &out)` + `uni_version_json()`, with stable error codes (`PQ_REQUIRED`, `TLS_HANDSHAKE`, `CERT_UNTRUSTED`, `TIMEOUT`, `BAD_INPUT`, `CONNECT`, `HTTP`, `LIBRARY`), each with a hint. v1 `uni_request` stays: mode 0 = pq-required, 1 = hybrid, 2 = classical.
@@ -93,24 +93,24 @@ Prototype, not audited. Standards mapping (FIPS 203, FIPS 204, CNSA 2.0), format
 
 ## Clients
 - `client`: the test matrix (run the server with `--demo-insecure`).
-- **`pqcurl`**: a curl-like client that always prints key_exchange and post_quantum. It trusts the OS roots plus `certs/ca.pem`.
+- **`unicomm curl`**: a curl-like client that always prints key_exchange and post_quantum. It trusts the OS roots plus `certs/ca.pem`.
   ```sh
-  pqcurl https://localhost:8443/                # policy hybrid (default)
-  pqcurl --require-pq https://localhost:8446/   # = --policy pq-required; classical servers refused
-  pqcurl --policy classical https://localhost:8444/
-  pqcurl --http3 https://localhost:8443/
-  pqcurl wss://localhost:8443/ws -d hello
-  pqcurl --policy cnsa2 https://localhost:8445/    # CNSA 2.0 (server started with --profile cnsa2; TCP only)
-  pqcurl http://localhost:8088/                 # plaintext, warns (refused with exit 3 under pq-required/cnsa2)
-  pqcurl https://cloudflare.com/cdn-cgi/trace   # real-world PQ check (look for kex=)
+  unicomm curl https://localhost:8443/                # policy hybrid (default)
+  unicomm curl --require-pq https://localhost:8446/   # = --policy pq-required; classical servers refused
+  unicomm curl --policy classical https://localhost:8444/
+  unicomm curl --http3 https://localhost:8443/
+  unicomm curl wss://localhost:8443/ws -d hello
+  unicomm curl --policy cnsa2 https://localhost:8445/    # CNSA 2.0 (server started with --profile cnsa2; TCP only)
+  unicomm curl http://localhost:8088/                 # plaintext, warns (refused with exit 3 under pq-required/cnsa2)
+  unicomm curl https://cloudflare.com/cdn-cgi/trace   # real-world PQ check (look for kex=)
   ```
   Exit codes: 0 ok (check post_quantum) · 1 error or handshake refused · 2 usage · 3 PQ policy not met (plaintext under pq-required/cnsa2).
 
 ## Run
 ```sh
-cargo run --bin pq-mvp -- --demo-insecure      # first run creates certs/cert.pem
+cargo run --bin unicomm -- server --demo-insecure      # first run creates certs/cert.pem
 cargo run --bin client
-cargo run --bin pqcurl -- https://localhost:8443/
+cargo run --bin unicomm -- curl https://localhost:8443/
 ```
 
 ## unicomm-relay: the OwnShop relay data plane (ADR-0021)
@@ -143,14 +143,14 @@ Drain: when the shop sends GoAway (Go `Stop()`) its in-flight requests finish an
 ```sh
 cargo build --release --bin unicomm-relay
 # production shape: TLS on the shop leg, key check by the link service, forward leg on a unix socket
-unicomm-relay --listen 0.0.0.0:8443 --cert fullchain.pem --key key.pem --policy hybrid \
+unicomm relay --listen 0.0.0.0:8443 --cert fullchain.pem --key key.pem --policy hybrid \
               --auth-url https://linksapi.internal/v1/relay-auth --forward-listen unix:/run/relay.sock
 # local / tests: ws:// on loopback, ports picked by the OS, keys from a file {"rosa":"<app key>"}
-unicomm-relay --plain --listen 127.0.0.1:0 --forward-listen 127.0.0.1:0 --keys-file keys.json
+unicomm relay --plain --listen 127.0.0.1:0 --forward-listen 127.0.0.1:0 --keys-file keys.json
 ```
 Startup prints one JSON line on stdout (tools read the bound addresses from it):
 `{"event":"ready","service":"unicomm-relay","shop":"127.0.0.1:51999","scheme":"ws","policy":"hybrid","forward":"127.0.0.1:52000","zone":"ownshopai.store","ts":...}`,
-then one JSON line per event (`shop_connected`, `shop_closed`, `shop_revoked`, `draining`). Flags (`unicomm-relay --help`): `--listen`, `--plain`, `--policy`, `--cert`, `--key`, `--cert-dir`, `--forward-listen`, `--auth-url`, `--auth-ca`, `--keys-file`, `--zone`, `--hold-secs`, `--dropped-window-secs`, `--max-streams`, `--per-minute`, `--ip-per-minute`, `--request-secs`, `--max-request-body`, `--max-response-body`, `--max-held`, `--ping-secs`, `--idle-secs`, `--recheck-secs`, `--drain-secs`.
+then one JSON line per event (`shop_connected`, `shop_closed`, `shop_revoked`, `draining`). Flags (`unicomm relay --help`): `--listen`, `--plain`, `--policy`, `--cert`, `--key`, `--cert-dir`, `--forward-listen`, `--auth-url`, `--auth-ca`, `--keys-file`, `--zone`, `--hold-secs`, `--dropped-window-secs`, `--max-streams`, `--per-minute`, `--ip-per-minute`, `--request-secs`, `--max-request-body`, `--max-response-body`, `--max-held`, `--ping-secs`, `--idle-secs`, `--recheck-secs`, `--drain-secs`.
 `--auth-url` POSTs `{"name","key"}` (200 allows; any other status refuses the dial with that status) and re-checks every live session every `--recheck-secs` (default 300 s, like the Go server); a refusal closes the session.
 
 ### How it stays fast
@@ -180,9 +180,9 @@ classical  https / wss / h3  :8444                PASS  X25519
 PQ         https / wss / h3  :8443 hybrid client  PASS  X25519MLKEM768
 hybrid     https / h3 :8443 classical client      PASS  X25519, post_quantum false (interop)
 pq-req     https / h3 :8446 classical client      PASS  refused (HandshakeFailure / NoKxGroupsInCommon)
-pqcurl     https://localhost:8443 (also --http3, wss)       X25519MLKEM768
-pqcurl     https://localhost:8444 (require)                 refused (HandshakeFailure)
-pqcurl     https://cloudflare.com  HTTPS and HTTP/3         Cloudflare reports kex=X25519MLKEM768
+unicomm curl     https://localhost:8443 (also --http3, wss)       X25519MLKEM768
+unicomm curl     https://localhost:8444 (require)                 refused (HandshakeFailure)
+unicomm curl     https://cloudflare.com  HTTPS and HTTP/3         Cloudflare reports kex=X25519MLKEM768
 openssl 4.1 s_client -groups X25519MLKEM768 :8443           Negotiated TLS1.3 group: X25519MLKEM768
 ```
 

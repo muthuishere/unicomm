@@ -25,7 +25,7 @@ The pure-Go client for apps that cannot load a shared library (for example Andro
 
 ## Tests
 
-`cd mvp && cargo build --release && ./target/release/pq-mvp --demo-insecure`, then `bindings/test-all.sh`. Each language's demo runs the same checks and
+`cd mvp && cargo build --release && ./target/release/unicomm server --demo-insecure`, then `bindings/test-all.sh`. Each language's demo runs the same checks and
 prints PASS, FAIL or SKIP lines: version and default policy, hybrid GET, HTTP/3 GET, classical override, pq-required refused on the classical-only port
 (`PQ_REQUIRED`), hybrid interop with that port, pq-required on :8446, an untrusted CA (`CERT_UNTRUSTED`) and a plain `http://` URL (`BAD_INPUT`).
 

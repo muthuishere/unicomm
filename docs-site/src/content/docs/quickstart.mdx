@@ -14,7 +14,7 @@ whether it was post-quantum. Pick your language once; the tabs stay in sync acro
    ```sh
    cd mvp
    cargo build --release
-   ./target/release/pq-mvp --demo-insecure   # :8443 hybrid, :8446 pq-required, :8444 classical (demo only), :8088 plain (demo only)
+   ./target/release/unicomm server --demo-insecure   # :8443 hybrid, :8446 pq-required, :8444 classical (demo only), :8088 plain (demo only)
    ```
 
    The first run creates a local CA in `mvp/certs/ca.pem`. The examples below pass it as `ca.pem`. Or skip the local server and use the
@@ -130,12 +130,12 @@ whether it was post-quantum. Pick your language once; the tabs stay in sync acro
    </TabItem>
    <TabItem label="CLI">
    ```sh
-   # pqcurl: curl-like, always prints key_exchange and post_quantum
-   ./target/release/pqcurl --cacert certs/ca.pem https://localhost:8443/           # hybrid (default)
-   ./target/release/pqcurl --require-pq https://localhost:8446/                    # pq-required, fails closed
-   ./target/release/pqcurl --http3 https://localhost:8443/                         # HTTP/3
-   ./target/release/pqcurl --policy classical https://localhost:8444/              # explicit opt-in
-   ./target/release/pqcurl --policy cnsa2 https://localhost:8445/                  # needs pq-mvp --profile cnsa2
+   # unicomm curl: curl-like, always prints key_exchange and post_quantum
+   ./target/release/unicomm curl --cacert certs/ca.pem https://localhost:8443/           # hybrid (default)
+   ./target/release/unicomm curl --require-pq https://localhost:8446/                    # pq-required, fails closed
+   ./target/release/unicomm curl --http3 https://localhost:8443/                         # HTTP/3
+   ./target/release/unicomm curl --policy classical https://localhost:8444/              # explicit opt-in
+   ./target/release/unicomm curl --policy cnsa2 https://localhost:8445/                  # needs unicomm server --profile cnsa2
    ```
    </TabItem>
    </Tabs>

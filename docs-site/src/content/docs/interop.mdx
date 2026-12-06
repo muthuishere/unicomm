@@ -26,8 +26,8 @@ Cloudflare rows, where Cloudflare's `/cdn-cgi/trace` reports the key exchange. F
 | curl 8 (OpenSSL) | default, and HTTP/3 | X25519MLKEM768 |
 | OpenSSL 3.6.5 and 4.1.1 | `-groups X25519MLKEM768` | X25519MLKEM768 |
 | curl, Apple /usr/bin (LibreSSL) | default | X25519 (no PQ support) |
-| UniComm `pqcurl` | hybrid, pq-required, pq-required with HTTP/3 | X25519MLKEM768 |
-| UniComm `pqcurl` | cnsa2 (Cloudflare does not offer MLKEM1024) | refused, as intended |
+| UniComm `unicomm curl` | hybrid, pq-required, pq-required with HTTP/3 | X25519MLKEM768 |
+| UniComm `unicomm curl` | cnsa2 (Cloudflare does not offer MLKEM1024) | refused, as intended |
 
 ## Not done
 

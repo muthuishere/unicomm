@@ -25,10 +25,10 @@ It exits 4 if there is any HIGH finding, so it works in a script. The run option
 
 ## Another way to check an endpoint today
 
-`pqcurl` prints the negotiated key exchange and exits non-zero when a policy is not met:
+`unicomm curl` prints the negotiated key exchange and exits non-zero when a policy is not met:
 
 ```sh
-pqcurl --policy pq-required https://your-host/   # exit 0 and post_quantum=true, or exit 1 with PQ_REQUIRED
+unicomm curl --policy pq-required https://your-host/   # exit 0 and post_quantum=true, or exit 1 with PQ_REQUIRED
 ```
 
 Exit codes: 0 ok, 1 error or handshake refused, 2 usage, 3 connected but the result does not meet a PQ policy.

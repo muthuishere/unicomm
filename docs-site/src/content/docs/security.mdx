@@ -27,9 +27,9 @@ Not audited. Not certified by any government. Nothing is FIPS-validated as a pro
 
 - **hybrid is not downgrade protection.** It accepts classical peers by design and reports `post_quantum = false`. Use `pq-required` when that matters.
 - **Demo ports are insecure on purpose.** `--demo-insecure` opens a classical and a plaintext port. Never deploy them.
-- **Plain legs.** The relay forward leg is plain HTTP on loopback or a unix socket, and `unicomm serve` (v0.1.1) talks plain HTTP to its upstream. Both conflict with the "no plaintext hop" rule (ADR-0010) unless kept on one host.
+- **Plain legs.** The relay forward leg is plain HTTP on loopback or a unix socket, and `unicomm proxy` (v0.1.1) talks plain HTTP to its upstream. Both conflict with the "no plaintext hop" rule (ADR-0010) unless kept on one host.
 - **Local CA.** Certificates from the local CA only work where that CA is trusted. `unicerts setup` and `unicomm trust install` change your OS trust store; undo with `remove` / `uninstall`.
-- **System curl.** macOS system curl negotiates classical X25519. Use `pqcurl`, OpenSSL 3.5+ or a current browser.
+- **System curl.** macOS system curl negotiates classical X25519. Use `unicomm curl`, OpenSSL 3.5+ or a current browser.
 
 ## Relay and limits
 

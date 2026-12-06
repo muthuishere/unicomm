@@ -17,12 +17,12 @@ ARG ARCHNAME
 COPY LICENSE README.md /src/
 COPY scripts/BINDINGS.txt /src/BINDINGS.txt
 COPY mvp/include/unicomm.h /src/mvp/include/unicomm.h
-COPY mvp/install/install.sh mvp/install/install.cmd mvp/install/install.ps1 /src/
+COPY mvp/install/install.sh mvp/install/install.cmd /src/
 RUN set -eux; d=/out/unicomm-v${VERSION}-linux-${ARCHNAME}; mkdir -p "$d/include"; \
     install -m 0755 target/release/unicomm "$d/unicomm"; \
     install -m 0755 target/release/libunicomm_core.so "$d/libunicomm_core.so"; \
     strip --strip-unneeded "$d/unicomm" "$d/libunicomm_core.so"; \
-    install -m 0755 /src/install.sh "$d/install.sh"; install -m 0644 /src/install.cmd /src/install.ps1 "$d/"; \
+    install -m 0755 /src/install.sh "$d/install.sh"; install -m 0644 /src/install.cmd "$d/"; \
     install -m 0644 /src/mvp/include/unicomm.h "$d/include/unicomm.h"; \
     install -m 0644 /src/LICENSE /src/README.md /src/BINDINGS.txt "$d/"; \
     cd /out && tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - "unicomm-v${VERSION}-linux-${ARCHNAME}" | gzip -9n > "unicomm-v${VERSION}-linux-${ARCHNAME}.tar.gz"
