@@ -82,11 +82,19 @@ pub struct Metrics {
     /// Whole request: head received -> response body finished (or failed).
     pub request_duration: Histogram,
     tls: Mutex<BTreeMap<(String, bool), u64>>,
+    /// Tunnel mode (visitor leg): handshakes by group, and WebSocket / Upgrade pipes.
+    visitor_tls: Mutex<BTreeMap<(String, bool), u64>>,
+    pub tunnel_upgrades_total: AtomicU64,
+    pub tunnel_upgrades_open: AtomicI64,
 }
 
 impl Metrics {
     pub fn tls_handshake(&self, group: &str, pq: bool) {
         if let Ok(mut m) = self.tls.lock() { *m.entry((group.to_string(), pq)).or_insert(0) += 1; }
+    }
+
+    pub fn visitor_tls_handshake(&self, group: &str, pq: bool) {
+        if let Ok(mut m) = self.visitor_tls.lock() { *m.entry((group.to_string(), pq)).or_insert(0) += 1; }
     }
 
     pub fn render(&self) -> String {
@@ -113,6 +121,15 @@ impl Metrics {
         let _ = writeln!(o, "# HELP unicomm_relay_tls_handshakes_total Shop-leg TLS handshakes by key-exchange group.\n# TYPE unicomm_relay_tls_handshakes_total counter");
         if let Ok(m) = self.tls.lock() {
             for ((grp, pq), v) in m.iter() { let _ = writeln!(o, "unicomm_relay_tls_handshakes_total{{group=\"{grp}\",pq=\"{pq}\"}} {v}"); }
+        }
+        let vt = self.visitor_tls.lock().map(|m| m.clone()).unwrap_or_default();
+        if !vt.is_empty() {
+            let _ = writeln!(o, "# HELP unicomm_relay_visitor_tls_handshakes_total Tunnel visitor-leg TLS handshakes by key-exchange group.\n# TYPE unicomm_relay_visitor_tls_handshakes_total counter");
+            for ((grp, pq), v) in vt.iter() { let _ = writeln!(o, "unicomm_relay_visitor_tls_handshakes_total{{group=\"{grp}\",pq=\"{pq}\"}} {v}"); }
+        }
+        if self.tunnel_upgrades_total.load(Relaxed) > 0 {
+            c(&mut o, "unicomm_relay_tunnel_upgrades_total", "Tunnel WebSocket/Upgrade connections piped since start.", self.tunnel_upgrades_total.load(Relaxed));
+            g(&mut o, "unicomm_relay_tunnel_upgrades_open", "Tunnel WebSocket/Upgrade connections open now.", self.tunnel_upgrades_open.load(Relaxed));
         }
         o
     }

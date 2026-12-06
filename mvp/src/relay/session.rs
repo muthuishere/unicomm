@@ -65,6 +65,9 @@ pub struct Session {
     /// response head is written, so the 65th concurrent request is refused for real.
     pub slots: Arc<Semaphore>,
     pub shared: Arc<Shared>,
+    /// Cancelled when the session ends or is closed. yamux does not wake the readers of streams that are still open after a
+    /// graceful close, so tunnel streams are wrapped in tunnel::Guarded and fail on this instead of hanging.
+    pub gone: tokio_util::sync::CancellationToken,
     refusing: std::sync::atomic::AtomicBool,
     window: Mutex<(u64, u32)>,
     per_minute: u32,
@@ -83,6 +86,7 @@ impl Session {
             cmd,
             slots: Arc::new(Semaphore::new(limits.streams)),
             shared,
+            gone: Default::default(),
             refusing: Default::default(),
             window: Mutex::new((0, 0)),
             per_minute: limits.per_minute,
@@ -111,7 +115,11 @@ impl Session {
     }
 
     /// Close now (replace-on-reconnect, key revoked, shutdown after the drain).
-    pub fn close(&self) { let _ = self.cmd.send(Cmd::Close); }
+    /// The session takes no new requests from this moment: the driver stops reading Open commands once it is closing, so a
+    /// request queued behind Close would wait for its 10 s open timeout.
+    pub fn close(&self) { self.stop_new(); self.kill_streams(); let _ = self.cmd.send(Cmd::Close); }
+    /// Fail the guarded (tunnel) streams still in flight now: revoke, replace, shutdown after the drain.
+    pub fn kill_streams(&self) { self.gone.cancel(); }
 
     /// Drain: no new requests, wait up to `grace` for the ones in flight, then GoAway + close.
     pub async fn drain(&self, grace: Duration) {

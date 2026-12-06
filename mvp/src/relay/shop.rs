@@ -147,15 +147,17 @@ const GROWTH_BUDGET: usize = 8 << 20;
 /// stream can reach (BASE + GROWTH) plus the 12-byte header bounds the message size. Anything bigger is a protocol breach.
 const MAX_WS_MESSAGE: usize = BASE_WINDOW + GROWTH_BUDGET + 64 * 1024;
 
-fn yamux_config() -> yamux::Config {
+fn yamux_config(streams: usize) -> yamux::Config {
+    // 96 for the OwnShop default of 64 requests; always 32 above a larger configured limit (tunnel mode).
+    let max_streams = MAX_STREAMS.max(streams + 32);
     // hashicorp/yamux defaults on the wire (256 KiB initial window, version 0). This side adds window auto-tuning, bigger
     // data frames (fewer websocket messages) and the stream headroom above. The crate lets a stream's window grow only
     // into (connection cap - max_streams x 256 KiB - what other streams already took), so the cap MUST exceed that product
     // or every stream stays at 256 KiB (about 2.5 MiB/s per stream at 100 ms RTT). Order matters: the crate asserts the cap
     // against the stream count on every setter.
     let mut c = yamux::Config::default();
-    c.set_max_num_streams(MAX_STREAMS);
-    c.set_max_connection_receive_window(Some(MAX_STREAMS * BASE_WINDOW + GROWTH_BUDGET));
+    c.set_max_num_streams(max_streams);
+    c.set_max_connection_receive_window(Some(max_streams * BASE_WINDOW + GROWTH_BUDGET));
     c.set_split_send_size(64 * 1024);
     c
 }
@@ -166,7 +168,7 @@ where
 {
     let shared = Arc::new(Shared::default());
     let io = RawWsIo::new(sock, shared.clone(), Some(Keepalive { ping_every: st.ping_every, idle_timeout: st.idle_timeout }), MAX_WS_MESSAGE);
-    let conn = yamux::Connection::new(io, yamux_config(), yamux::Mode::Client);
+    let conn = yamux::Connection::new(io, yamux_config(st.hub.limits.streams), yamux::Mode::Client);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let session = Session::new(Arc::from(name.as_str()), &st.zone, tx, shared.clone(), &st.hub.limits);
     st.hub.insert(session.clone());
@@ -200,6 +202,7 @@ where
     };
 
     let r = drive(conn, rx).await;
+    session.kill_streams();
     watcher.abort();
     st.hub.remove(&session);
     st.metrics.sessions.fetch_sub(1, Ordering::Relaxed);
