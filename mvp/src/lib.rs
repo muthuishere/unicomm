@@ -155,6 +155,7 @@ pub fn group_names(p: &CryptoProvider) -> Vec<String> {
 pub fn is_pq(name: &str) -> bool { name.to_ascii_uppercase().contains("MLKEM") }
 
 pub mod server;
+pub mod relay;
 pub mod ffi;
 pub mod cbom;
 pub mod signing;
