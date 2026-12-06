@@ -157,13 +157,16 @@ where R: tokio::io::AsyncBufRead + Unpin, W: AsyncWrite + Unpin + Send + 'static
     while let Some(line) = lines.next_line().await? {
         let line = line.trim().to_string();
         if line.is_empty() { continue; }
+        let is_call = serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("method").and_then(|m| m.as_str()).map(|m| m == "tools/call")).unwrap_or(false);
         let (h, out, sess) = (handler.clone(), out.clone(), sess.clone());
-        tasks.spawn(async move {
+        let work = async move {
             let msgs = bridge_one(&h, &line, &sess).await;
             let mut w = out.lock().await;
             for m in msgs { let _ = w.write_all(redact(&m).as_bytes()).await; let _ = w.write_all(b"\n").await; }
             let _ = w.flush().await;
-        });
+        };
+        // lifecycle messages (initialize, notifications, list) are handled in order; only tool calls run concurrently
+        if is_call { tasks.spawn(work); } else { work.await; }
     }
     while tasks.join_next().await.is_some() {}
     Ok(())
