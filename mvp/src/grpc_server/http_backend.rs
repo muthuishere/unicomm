@@ -34,7 +34,7 @@ pub fn default_plan(m: &prost_reflect::MethodDescriptor) -> HttpPlan {
 }
 
 // ---- JSON helpers ---------------------------------------------------------------------------------------------
-fn nk(s: &str) -> String { s.chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase() }
+pub fn nk(s: &str) -> String { s.chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase() }
 /// Dotted path lookup; a segment matches a key exactly, or ignoring case and underscores (user_id == userId).
 pub fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     let mut cur = v;
@@ -44,7 +44,7 @@ pub fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     }
     Some(cur)
 }
-fn remove_path(v: &mut Value, path: &str) {
+pub fn remove_path(v: &mut Value, path: &str) {
     let segs: Vec<&str> = path.split('.').collect();
     let mut cur = v;
     for (i, seg) in segs.iter().enumerate() {
@@ -54,7 +54,7 @@ fn remove_path(v: &mut Value, path: &str) {
         cur = o.get_mut(&key).unwrap();
     }
 }
-fn set_path(v: &mut Value, path: &str, val: Value) {
+pub fn set_path(v: &mut Value, path: &str, val: Value) {
     let mut cur = v;
     let segs: Vec<&str> = path.split('.').collect();
     for (i, seg) in segs.iter().enumerate() {
@@ -64,7 +64,7 @@ fn set_path(v: &mut Value, path: &str, val: Value) {
         cur = o.entry(seg.to_string()).or_insert_with(|| Value::Object(Default::default()));
     }
 }
-fn scalar(v: &Value) -> Option<String> { match v { Value::String(s) => Some(s.clone()), Value::Number(n) => Some(n.to_string()), Value::Bool(b) => Some(b.to_string()), _ => None } }
+pub fn scalar(v: &Value) -> Option<String> { match v { Value::String(s) => Some(s.clone()), Value::Number(n) => Some(n.to_string()), Value::Bool(b) => Some(b.to_string()), _ => None } }
 fn pct(s: &str, keep_slash: bool) -> String {
     let mut o = String::new();
     for b in s.bytes() { if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') || (keep_slash && b == b'/') { o.push(b as char) } else { o.push_str(&format!("%{b:02X}")) } }

@@ -1,6 +1,7 @@
 //! The simulation engine: one handler per descriptor method, choosing between match rules, sequences, canned
 //! responses, HTTP transcoding, replay, a gRPC backend and generated data; with latency, error rate and chaos.
 use super::config::*;
+use super::crud::{self, Crud};
 use super::fake::*;
 use super::http_backend::*;
 use super::record::*;
@@ -38,6 +39,9 @@ pub struct SimOpts {
     pub admin: Option<String>,
     pub admin_tls: bool,
     pub policy: Option<Policy>,
+    /// bind GetX/ListX/CreateX/UpdateX/DeleteX to in-memory tables
+    pub crud: bool,
+    pub state_file: Option<String>,
 }
 
 /// File (or inline JSON) + command-line overlay -> the configuration in effect.
@@ -56,6 +60,8 @@ pub fn effective(o: &SimOpts) -> Result<(FileCfg, Value)> {
         let (verb, url) = match rest.trim().split_once(' ') { Some((v, u)) if v.chars().all(|c| c.is_ascii_alphabetic()) => (v.to_ascii_uppercase(), u.trim().to_string()), _ => ("POST".to_string(), rest.trim().to_string()) };
         top["methods"].as_object_mut().unwrap().entry(norm_method(m)).or_insert_with(|| json!({}))["http"] = json!({"method": verb, "url": url});
     }
+    if o.crud { top.insert("crud".into(), json!(true)); }
+    if let Some(f) = &o.state_file { top.insert("stateFile".into(), json!(f)); }
     let d = top["defaults"].as_object_mut().unwrap();
     if let Some(v) = o.latency_ms { d.insert("latencyMs".into(), json!(v)); }
     if let Some(v) = o.jitter_ms { d.insert("jitterMs".into(), json!(v)); }
@@ -73,7 +79,7 @@ pub fn effective(o: &SimOpts) -> Result<(FileCfg, Value)> {
 }
 
 pub struct MInfo { pub path: String, pub kind: Kind, pub input: MessageDescriptor, pub output: MessageDescriptor, pub annot: Option<HttpPlan>, pub default_http: HttpPlan }
-impl MInfo { fn server_streaming(&self) -> bool { matches!(self.kind, Kind::ServerStream | Kind::Bidi) } }
+impl MInfo { pub fn server_streaming(&self) -> bool { matches!(self.kind, Kind::ServerStream | Kind::Bidi) } }
 
 #[derive(Default)]
 pub struct MState { pub calls: AtomicU64, pub errors: AtomicU64, pub seq: AtomicU64, pub cursors: Mutex<HashMap<String, usize>> }
@@ -101,6 +107,7 @@ pub struct Engine {
     replay: Option<Replay>,
     pub started_ms: u64,
     last_reload: Mutex<Value>,
+    crud: Mutex<Crud>,
 }
 
 fn rel_path(cfg: Option<&str>, p: &str) -> String {
@@ -147,10 +154,14 @@ impl Engine {
         let recorder = match &record { Some(d) => Some(Recorder::new(d, &desc_paths)?), None => None };
         let replay = match opts.replay.clone().or(cfg.replay.clone()) { Some(d) => Some(Replay::load(&d)?), None => None };
         let listen = cfg.listen.clone();
+        let state_file = opts.state_file.clone().or(cfg.state_file.clone());
+        let mut crud_state = Crud { state_file: state_file.clone(), ..Default::default() };
+        if let Some(f) = &state_file { if let Ok(t) = std::fs::read_to_string(f) { crud_state.loaded = serde_json::from_str(&t).map_err(|e| anyhow!("--state-file {f}: {e}"))?; } }
+        crud_state.sync(&snap.tables, &pool, seed)?;
         Ok(Arc::new(Engine {
             pool, desc_bytes, policy, listen, snap: RwLock::new(Arc::new(snap)), methods, state, calls: Mutex::new(VecDeque::new()), conns: Mutex::new(BTreeMap::new()),
             next_id: AtomicU64::new(1), rng: Mutex::new(Rng::new(seed ^ 0xA5A5)), seed, seeded, base_ts: if seeded { 1_767_225_600 } else { (now_ms() / 1000) as i64 }, chaos,
-            http, backend, recorder, replay, started_ms: now_ms(), last_reload: Mutex::new(Value::Null), opts,
+            http, backend, recorder, replay, started_ms: now_ms(), last_reload: Mutex::new(Value::Null), crud: Mutex::new(crud_state), opts,
         }))
     }
 
@@ -162,12 +173,14 @@ impl Engine {
     pub fn reload(&self) -> Result<()> {
         let (cfg, raw) = effective(&self.opts)?;
         let snap = compile(&cfg, &self.pool, self.http.base.is_some(), raw)?;
+        { let mut c = self.crud.lock().unwrap(); c.sync(&snap.tables, &self.pool, self.seed)?; c.save(); }
         *self.snap.write().unwrap() = Arc::new(snap);
         *self.last_reload.lock().unwrap() = json!(now_ms());
         Ok(())
     }
 
     pub fn reset(&self) {
+        { let snap = self.snap(); let mut c = self.crud.lock().unwrap(); c.tables.clear(); c.loaded = Value::Null; let _ = c.sync(&snap.tables, &self.pool, self.seed); c.save(); }
         self.calls.lock().unwrap().clear(); self.conns.lock().unwrap().clear();
         for s in self.state.values() { s.calls.store(0, Ordering::Relaxed); s.errors.store(0, Ordering::Relaxed); s.seq.store(0, Ordering::Relaxed); s.cursors.lock().unwrap().clear(); }
     }
@@ -178,6 +191,7 @@ impl Engine {
             if p.http.is_some() { return "http"; }
             if !p.rules.is_empty() || !p.sequence.is_empty() || p.error.is_some() || p.response.is_some() { return "mock"; }
         }
+        if snap.binds.contains_key(&mi.path) { return "crud"; }
         if self.replay.as_ref().map(|r| r.has(&mi.path)).unwrap_or(false) { return "replay"; }
         if self.backend.is_some() { return "grpc-backend"; }
         if self.http.base.is_some() { return "http"; }
@@ -289,11 +303,11 @@ impl Engine {
             match self.roll() {
                 r if r < 0.4 => return Err(Status::new(code::UNAVAILABLE, "chaos: service unavailable")),
                 r if r < 0.7 => return Err(Status::new(code::DEADLINE_EXCEEDED, "chaos: deadline exceeded")),
-                _ => { if !mi.server_streaming() { return Err(Status::new(code::UNAVAILABLE, "chaos: connection dropped")); } drop_after_first = true; }
+                _ => { if !mi.server_streaming() { return Err(Status::new(RESET_CODE, "chaos: stream reset")); } drop_after_first = true; }
             }
         }
         let out = self.pick(mi, ctx, mp, d, &st, &full, &compact, &reqb, info, &snap, interval).await?;
-        Ok(if drop_after_first { out.take(1).chain(stream::once(async { Err(Status::new(code::UNAVAILABLE, "chaos: connection dropped mid-stream")) })).boxed() } else { out })
+        Ok(if drop_after_first { out.take(1).chain(stream::once(async { Err(Status::new(RESET_CODE, "chaos: stream reset mid-stream")) })).boxed() } else { out })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -305,6 +319,12 @@ impl Engine {
             if let Some(e) = &p.error { set("mock"); return Err(e.clone()); }
             if let Some(plan) = &p.http { set("http"); return self.http_call(mi, ctx, plan, full, compact, info, snap).await; }
             if let Some(r) = &p.response { set("mock"); return self.msgs(mi, &Outcome::Resp(r.clone()), interval); }
+        }
+        if let Some(b) = snap.binds.get(&mi.path) {
+            set("crud");
+            let (items, changed) = { let mut c = self.crud.lock().unwrap(); let r = crud::exec(&mut c, self.seed, mi, b, full, compact)?; if r.1 { c.save(); } r };
+            let _ = changed;
+            return Ok(msgs_stream(items, interval));
         }
         if let Some(rp) = &self.replay {
             if let Some(e) = rp.lookup(&mi.path, full, &st.cursors) {
@@ -358,6 +378,30 @@ impl Engine {
     pub fn calls_json(&self, limit: usize) -> Value {
         let c = self.calls.lock().unwrap();
         Value::Array(c.iter().rev().take(limit).cloned().collect())
+    }
+    pub fn tables_json(&self) -> Value { self.crud.lock().unwrap().to_json() }
+    /// POST /verify: how many recorded calls match {"method", "match", "status"?}, checked against "times".
+    pub fn verify(&self, v: &Value) -> Result<Value, String> {
+        let method = norm_method(v["method"].as_str().ok_or("verify needs \"method\"")?);
+        if !self.state.contains_key(&method) { return Err(format!("unknown method {method}")); }
+        let mut conds = vec![];
+        if let Some(m) = v.get("match").and_then(|m| m.as_object()) { for (k, c) in m { conds.push((k.clone(), parse_cond(c).map_err(|e| format!("match {k}: {e}"))?)); } }
+        let status = match v.get("status") { Some(Value::Null) | None => None, Some(s) => Some(parse_code(s).map_err(|e| e.to_string())?) };
+        let matching: Vec<Value> = self.calls.lock().unwrap().iter().filter(|c| c["method"] == method.as_str() && conds.iter().all(|(p, cd)| cond_ok(&c["request"], p, cd)) && status.map(|s| c["status"]["code"].as_i64() == Some(s as i64)).unwrap_or(true)).cloned().collect();
+        let count = matching.len() as u64;
+        let t = &v["times"];
+        let (mut lo, mut hi): (u64, Option<u64>) = (1, None);
+        match t {
+            Value::Number(n) => { lo = n.as_u64().unwrap_or(1); hi = Some(lo); }
+            Value::Object(o) => {
+                lo = o.get("atLeast").and_then(|x| x.as_u64()).unwrap_or(if o.contains_key("atMost") || o.contains_key("exactly") { 0 } else { 1 });
+                hi = o.get("atMost").and_then(|x| x.as_u64());
+                if let Some(e) = o.get("exactly").and_then(|x| x.as_u64()) { lo = e; hi = Some(e); }
+            }
+            _ => {}
+        }
+        let pass = count >= lo && hi.map(|h| count <= h).unwrap_or(true);
+        Ok(json!({"pass": pass, "count": count, "expected": {"atLeast": lo, "atMost": hi}, "method": method, "matching": matching.into_iter().rev().take(50).collect::<Vec<_>>()}))
     }
     pub fn connections_json(&self) -> Value {
         Value::Array(self.conns.lock().unwrap().iter().map(|(p, (kx, n))| json!({"peer": p, "key_exchange": kx, "post_quantum": kx.contains("MLKEM"), "calls": n})).collect())
@@ -414,7 +458,7 @@ impl Pending {
         let rec = json!({"id": self.id, "ts": now_ms(), "method": self.mi.path, "kind": format!("{:?}", self.mi.kind), "mode": info.mode, "peer": self.peer, "key_exchange": self.kx, "post_quantum": self.kx.contains("MLKEM"),
             "request": info.req, "response": response, "response_messages": self.nresp, "status": {"code": s.code, "name": code_name(s.code), "message": s.message}, "latency_ms": ms,
             "upstream": info.upstream.as_ref().map(|u| json!({"url": u.url, "http_status": u.status, "key_exchange": u.key_exchange, "post_quantum": u.key_exchange.contains("MLKEM"), "ms": u.ms}))});
-        { let mut c = self.eng.calls.lock().unwrap(); if c.len() >= 500 { c.pop_front(); } c.push_back(rec); }
+        { let mut c = self.eng.calls.lock().unwrap(); if c.len() >= 2000 { c.pop_front(); } c.push_back(rec); }
         if let (Some(r), Some(via)) = (&self.eng.recorder, info.via) {
             if info.req_set && matches!(self.mi.kind, Kind::Unary | Kind::ServerStream) { r.write(&self.mi.path, self.mi.server_streaming(), &info.req, &info.compact, &self.resp, s, ms, via, info.upstream.as_ref()); }
         }
