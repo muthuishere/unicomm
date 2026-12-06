@@ -42,6 +42,14 @@ fn is_pq_host(h: &axum::http::HeaderMap, u: &axum::http::Uri) -> bool {
 }
 static MEDIA_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 const MAX_XFER: u64 = 100 * 1024 * 1024; // cap for /download and /upload
+// Big transfers (the only bandwidth-heavy writes/reads): 6 per minute per address and 4 in flight globally; excess is a jail strike.
+static XFER_LIMIT: std::sync::LazyLock<crate::check::RateLimiter> = std::sync::LazyLock::new(|| crate::check::RateLimiter::new(6, std::time::Duration::from_secs(60)));
+static XFER_SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)));
+fn xfer_admit(peer: &Option<Extension<PeerIp>>) -> Result<tokio::sync::OwnedSemaphorePermit, axum::response::Response> {
+    let ip = peer.as_ref().map(|p| p.0.0).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+    if !XFER_LIMIT.allow(ip) { jail_strike(ip, 2); return Err((axum::http::StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "30")], "big transfers are limited to 6 per minute per address").into_response()); }
+    XFER_SLOTS.clone().try_acquire_owned().map_err(|_| (axum::http::StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "5")], "4 big transfers are already running; try again in a few seconds").into_response())
+}
 
 // ---- streaming and media routes (every listener, every protocol incl. HTTP/3) ----
 fn conn_json(c: &ConnInfo) -> serde_json::Value {
@@ -77,27 +85,29 @@ async fn chunked(Extension(c): Extension<ConnInfo>) -> impl IntoResponse {
         Some((Ok::<_, std::convert::Infallible>(Bytes::from(format!("{v}
 "))), n + 1))
     }});
-    (stream_headers("application/x-ndjson"), axum::body::Body::from_stream(s))
+    (stream_headers("application/x-ndjson"), axum::body::Body::from_stream(s)).into_response()
 }
 static ZEROS: [u8; 65536] = [0; 65536];
-async fn download(axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> impl IntoResponse {
+async fn download(axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let permit = match xfer_admit(&peer) { Ok(p) => p, Err(r) => return r };
     let total = q.get("bytes").and_then(|b| b.parse::<u64>().ok()).unwrap_or(10 * 1024 * 1024).min(MAX_XFER);
-    let s = futures_util::stream::unfold(total, |left| async move {
+    let s = futures_util::stream::unfold((total, permit), |(left, permit)| async move {
         if left == 0 { return None; }
         let n = left.min(ZEROS.len() as u64);
-        Some((Ok::<_, std::convert::Infallible>(Bytes::from_static(&ZEROS[..n as usize])), left - n))
+        Some((Ok::<_, std::convert::Infallible>(Bytes::from_static(&ZEROS[..n as usize])), (left - n, permit)))
     });
     let mut h = stream_headers("application/octet-stream").to_vec();
     h.push((header::CONTENT_LENGTH, total.to_string()));
-    (axum::http::HeaderMap::from_iter(h.into_iter().map(|(k, v)| (k, HeaderValue::from_str(&v).unwrap()))), axum::body::Body::from_stream(s))
+    (axum::http::HeaderMap::from_iter(h.into_iter().map(|(k, v)| (k, HeaderValue::from_str(&v).unwrap()))), axum::body::Body::from_stream(s)).into_response()
 }
-async fn upload(Extension(c): Extension<ConnInfo>, body: axum::body::Body) -> impl IntoResponse {
+async fn upload(Extension(c): Extension<ConnInfo>, peer: Option<Extension<PeerIp>>, body: axum::body::Body) -> axum::response::Response {
     use futures_util::StreamExt;
+    let _permit = match xfer_admit(&peer) { Ok(p) => p, Err(r) => return r };
     let t = std::time::Instant::now();
     let (mut n, mut s) = (0u64, body.into_data_stream());
     while let Some(Ok(chunk)) = s.next().await { n += chunk.len() as u64; if n > MAX_XFER { break; } }
     let mut v = conn_json(&c); v["bytes"] = n.into(); v["ms"] = (t.elapsed().as_millis() as u64).into();
-    (stream_headers("application/json"), v.to_string())
+    (stream_headers("application/json"), v.to_string()).into_response()
 }
 /// Media files from --media-dir with HTTP Range (video seek, progressive download, HLS segments).
 async fn media(axum::extract::Path(name): axum::extract::Path<String>, h: axum::http::HeaderMap) -> axum::response::Response {
@@ -118,7 +128,10 @@ async fn media(axum::extract::Path(name): axum::extract::Path<String>, h: axum::
 // ---- rooms: a WebSocket fan-out hub for live chat and WebRTC signaling (/room/{name}) ----
 static ROOMS: std::sync::Mutex<std::collections::BTreeMap<String, tokio::sync::broadcast::Sender<(u64, String)>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSocketUpgrade, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+static ROOM_IP: std::sync::LazyLock<crate::check::RateLimiter> = std::sync::LazyLock::new(|| crate::check::RateLimiter::new(20, std::time::Duration::from_secs(60)));
+async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSocketUpgrade, peer: Option<Extension<PeerIp>>, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+    let pip = peer.map(|p| p.0.0);
+    if let Some(ip) = pip { if !ROOM_IP.allow(ip) { jail_strike(ip, 2); return (axum::http::StatusCode::TOO_MANY_REQUESTS, "too many room connections from this address (20 per minute)").into_response(); } }
     let ok = !name.is_empty() && name.len() <= 40 && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
     if !ok { return axum::http::StatusCode::BAD_REQUEST.into_response(); }
     let tx = { let mut m = ROOMS.lock().unwrap(); if m.len() > 500 { m.retain(|_, t| t.receiver_count() > 0); }
@@ -133,11 +146,16 @@ async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSoc
         // every room connection closes by itself after 5 minutes (public demo; keeps rooms and sockets from piling up)
         let deadline = tokio::time::sleep(std::time::Duration::from_secs(300));
         tokio::pin!(deadline);
+        let (mut msg_t, mut msg_n) = (std::time::Instant::now(), 0u32);
         loop {
             tokio::select! {
                 _ = &mut deadline => { let _ = s.send(Message::Text(serde_json::json!({"type": "expired", "reason": "rooms close after 5 minutes"}).to_string().into())).await; break }
                 m = s.recv() => match m {
                     Some(Ok(Message::Text(t))) => {
+                        // at most 30 messages per 10 s per connection; more closes the socket and is a jail strike
+                        if msg_t.elapsed() > std::time::Duration::from_secs(10) { msg_t = std::time::Instant::now(); msg_n = 0; }
+                        msg_n += 1;
+                        if msg_n > 30 { if let Some(ip) = pip { jail_strike(ip, 3); } break; }
                         // stamp the sender; the payload stays the client's JSON
                         let v = serde_json::from_str::<serde_json::Value>(&t).unwrap_or(serde_json::json!({"type": "text", "text": t.to_string()}));
                         let _ = tx.send((id, serde_json::json!({"from": id, "key_exchange": c.group, "post_quantum": c.pq, "msg": v}).to_string()));
@@ -252,8 +270,10 @@ async fn pg_info() -> impl IntoResponse {
         "signature": {"alg": "ml-dsa-87", "public_key": b64(&k.sig_pk), "public_key_bytes": k.sig_pk.len(), "signed_prefix": String::from_utf8_lossy(&PG_SIGN_PREFIX[..PG_SIGN_PREFIX.len() - 1])},
         "limits": {"text_bytes": PG_MAX_TEXT, "sign_bytes": 4096, "calls_per_second": 20}}).to_string())
 }
-async fn pg_op(axum::extract::Path(op): axum::extract::Path<String>, body: Bytes) -> axum::response::Response {
+static PG_IP: std::sync::LazyLock<crate::check::RateLimiter> = std::sync::LazyLock::new(|| crate::check::RateLimiter::new(60, std::time::Duration::from_secs(60)));
+async fn pg_op(axum::extract::Path(op): axum::extract::Path<String>, peer: Option<Extension<PeerIp>>, body: Bytes) -> axum::response::Response {
     use axum::http::StatusCode;
+    if let Some(Extension(PeerIp(ip))) = peer { if !PG_IP.allow(ip) { jail_strike(ip, 2); return (StatusCode::TOO_MANY_REQUESTS, pg_headers(), serde_json::json!({"ok": false, "error_code": "RATE_LIMIT", "error": "playground is limited to 60 calls per minute per address"}).to_string()).into_response(); } }
     let reply = |code: StatusCode, v: serde_json::Value| (code, pg_headers(), v.to_string()).into_response();
     if !pg_allow() { return reply(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({"ok": false, "error_code": "RATE_LIMIT", "error": "playground is limited to 20 calls per second", "hint": "wait a second"})); }
     let v: serde_json::Value = match serde_json::from_slice(&body) { Ok(v) => v, Err(e) => return reply(StatusCode::BAD_REQUEST, pqc::PqcError::bad(format!("body is not valid JSON: {e}"), "").to_json()) };
