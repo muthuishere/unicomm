@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniComm · post-quantum HTTP, HTTP/3 and WebSocket</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--fg:#e6edf3;--mut:#8b949e;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 -apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);display:flex;min-height:100vh}
+nav{width:230px;flex:none;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto}
+nav h1{font-size:18px;margin:0 0 2px}nav .sub{color:var(--mut);font-size:12px;margin-bottom:18px}
+nav a{display:block;color:var(--fg);text-decoration:none;padding:7px 10px;border-radius:6px;margin:2px 0}nav a:hover,nav a.on{background:var(--panel)}
+main{flex:1;padding:28px 36px;max-width:1100px}section{display:none}section.on{display:block}
+h2{margin-top:0}h3{margin-top:28px}.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}th{color:var(--mut);font-weight:600}
+code,pre{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}pre{background:#010409;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;position:relative}
+.copy{position:absolute;right:8px;top:8px;font-size:11px;background:var(--panel);color:var(--mut);border:1px solid var(--line);border-radius:5px;cursor:pointer;padding:2px 7px}
+.pill{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600}.ok{background:#12361f;color:var(--ok)}.bad{background:#3d1515;color:var(--bad)}.warn{background:#3a2c0b;color:var(--warn)}.mut{background:#21262d;color:var(--mut)}
+.big{font-size:22px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.k{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.in{background:#010409;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:7px 9px}button.run{background:var(--acc);color:#04111f;border:0;border-radius:6px;padding:8px 16px;font-weight:700;cursor:pointer}a{color:var(--acc)}.note{color:var(--mut);font-size:13px}
+@media(max-width:800px){body{display:block}nav{width:auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}main{padding:18px}}
+</style></head><body>
+<nav><h1>UniComm</h1><div class="sub">post-quantum HTTP · HTTP/3 · WebSocket<br>prototype, not audited</div>
+<a href="#overview">Overview</a><a href="#live">Live tests</a><a href="#streaming">Streaming lab</a><a href="#media">Video &amp; media</a><a href="#chat">Live chat</a><a href="#webrtc">WebRTC call</a><a href="#endpoints">Endpoints</a><a href="#terminal">Test from a terminal</a><a href="#configure">Configure your app</a><a href="#policies">Policies</a><a href="#selfhost">Run this server</a><a href="#download">Download</a><a href="#docs">Library docs</a><a href="#limits">Limits &amp; honesty</a>
+</nav><main>
+
+<section id="overview"><h2>Is your connection quantum-safe?</h2>
+<div class="card"><div class="grid">
+<div><div class="k">Protocol</div><div class="big" id="c-proto">…</div></div>
+<div><div class="k">Key exchange</div><div class="big" id="c-kx">…</div></div>
+<div><div class="k">Cipher</div><div id="c-cipher">…</div></div>
+<div><div class="k">Server policy</div><div id="c-pol">…</div></div></div>
+<p id="c-verdict" style="margin:14px 0 0"></p><p class="note" id="c-h3"></p></div>
+<p>UniComm is one Rust core (rustls + aws-lc-rs, no custom crypto) that speaks <b>HTTPS, WSS and HTTP/3</b> with a TLS policy you choose per client, per listener and per request. The default, <code>hybrid</code>, offers the <b>X25519MLKEM768</b> post-quantum key exchange first and always reports whether a session was post-quantum. This website <i>is</i> that server: what you see above is the handshake your browser just made with it.</p>
+<p>Use <a href="#live">Live tests</a> to check every protocol from this browser, <a href="#terminal">Test from a terminal</a> to see the same from the command line, and <a href="#configure">Configure your app</a> to do it in your own code.</p></section>
+
+<section id="live"><h2>Live tests from this browser</h2>
+<p>Each row opens a real connection from your browser to this server and shows what was negotiated. <button class="run" onclick="runAll()">Run all tests</button></p>
+<div class="card"><table><thead><tr><th>Test</th><th>Endpoint</th><th>Result</th><th>Key exchange</th><th>Protocol</th></tr></thead><tbody id="tests"></tbody></table></div>
+<p class="note" id="mixnote"></p>
+<p class="note">HTTP/3: browsers start on TCP and switch to QUIC only after the server advertises <code>Alt-Svc: h3</code>, so the HTTP/3 row retries a few times. If UDP 443 is blocked on your network it stays on HTTP/2. cnsa2 (:8445) is expected to fail in a browser: no browser offers ML-KEM-1024, and its ML-DSA-87 certificate comes from our own CA. Use <code>pqcurl</code> for that one.</p></section>
+
+<section id="streaming"><h2>Streaming lab</h2>
+<p>Every stream below runs over this page's own connection (HTTP/2 or HTTP/3, whichever your browser picked) and reports the key exchange it is travelling on.</p>
+<div class="card"><h3 style="margin-top:0">Server-Sent Events <code>/sse</code></h3><p class="note">One event per second for 20 seconds, pushed by the server over a single long response.</p>
+<button class="run" onclick="runSSE()">Start SSE</button> <span id="sse-st"></span><pre id="sse-out" style="max-height:180px">–</pre></div>
+<div class="card"><h3 style="margin-top:0">Chunked streaming <code>/stream</code></h3><p class="note">10 NDJSON lines, 300 ms apart, read with <code>fetch</code> + <code>ReadableStream</code> as they arrive.</p>
+<button class="run" onclick="runStream()">Start stream</button> <span id="st-st"></span><pre id="st-out" style="max-height:180px">–</pre></div>
+<div class="card"><h3 style="margin-top:0">WebSocket latency <code>/ws</code></h3><p class="note">20 round trips over WSS; text and binary frames are echoed.</p>
+<button class="run" onclick="runPing()">Measure</button> <span id="ping-out"></span></div>
+<div class="card"><h3 style="margin-top:0">Throughput <code>/download</code> · <code>/upload</code></h3><p class="note">Download and upload 10 MB through the post-quantum session. This is a demo box, not a CDN, so treat the numbers as rough.</p>
+<button class="run" onclick="runSpeed()">Run speed test</button> <span id="speed-out"></span></div></section>
+
+<section id="media"><h2>Video &amp; media streaming</h2>
+<p>Both players fetch through this server, so every byte of video arrives over the post-quantum session (HTTP/2 or HTTP/3).</p>
+<div class="card"><h3 style="margin-top:0">Progressive MP4 with HTTP Range <code>/media/demo.mp4</code></h3><p class="note">Seek anywhere: the browser asks for byte ranges (<code>206 Partial Content</code>).</p>
+<video id="v-mp4" controls preload="metadata" playsinline style="width:100%;max-width:720px;border-radius:8px;background:#000" src="/media/demo.mp4"></video></div>
+<div class="card"><h3 style="margin-top:0">HLS adaptive streaming <code>/media/demo.m3u8</code></h3><p class="note">3-second segments. Safari and iOS play HLS natively; elsewhere this page plays the segments with a tiny built-in loader (MSE).</p>
+<video id="v-hls" controls playsinline style="width:100%;max-width:720px;border-radius:8px;background:#000"></video><p class="note" id="hls-st"></p></div></section>
+
+<section id="chat"><h2>Live chat</h2>
+<p>A chat room over WSS. Every message shows the key exchange of the sender's connection. Open this page in another browser or on your phone and join the same room.</p>
+<div class="card"><input id="chat-room" value="lobby" style="width:140px" class="in"> <input id="chat-name" placeholder="your name" style="width:140px" class="in"> <button class="run" onclick="chatJoin()">Join</button> <span id="chat-st"></span>
+<div id="chat-log" style="height:260px;overflow:auto;margin:12px 0;background:#010409;border:1px solid var(--line);border-radius:8px;padding:10px"></div>
+<input id="chat-msg" placeholder="message" style="width:70%" class="in" onkeydown="if(event.key==='Enter')chatSend()"> <button class="run" onclick="chatSend()">Send</button></div>
+<p class="note">Rooms live in memory on the server, are capped at 50 people, and keep no history. Don't send anything private: this is a public demo.</p></section>
+
+<section id="webrtc"><h2>WebRTC video call</h2>
+<p>Two browsers, one room code. Signaling (offer, answer, ICE) goes over UniComm WSS, which is post-quantum. A data channel carries chat directly between the peers.</p>
+<div class="card"><input id="rtc-room" class="in" style="width:160px"> <button class="run" onclick="rtcStart(true)">Start with camera</button> <button class="run" style="background:#30363d;color:var(--fg)" onclick="rtcStart(false)">Data channel only</button> <span id="rtc-st"></span>
+<div style="display:flex;gap:12px;flex-wrap:wrap;margin:12px 0"><video id="rtc-local" autoplay muted playsinline style="width:320px;background:#000;border-radius:8px"></video><video id="rtc-remote" autoplay playsinline style="width:320px;background:#000;border-radius:8px"></video></div>
+<input id="rtc-msg" class="in" placeholder="peer-to-peer message" style="width:60%" onkeydown="if(event.key==='Enter')rtcSend()"> <button class="run" onclick="rtcSend()">Send P2P</button><pre id="rtc-log" style="max-height:160px">–</pre>
+<p class="note">Open the share link on a second device: <code id="rtc-link"></code></p></div>
+<p class="note"><b>Honest note:</b> the media and data channel are encrypted by the browsers' own DTLS-SRTP, which is negotiated peer to peer and not post-quantum in today's browsers. What UniComm protects here is the signaling path. NAT traversal uses a public STUN server; there is no TURN relay, so some strict networks won't connect.</p></section>
+
+<section id="endpoints"><h2>Endpoints</h2><div class="card"><table><thead><tr><th>URL</th><th>Transport</th><th>Policy</th><th>Proves</th></tr></thead><tbody id="eps"></tbody></table></div>
+<p class="note">Every TLS endpoint returns JSON with <code>protocol</code>, <code>key_exchange</code>, <code>cipher</code>, <code>policy</code> and <code>post_quantum</code> (or this page for a browser). <code>/ws</code> is a WebSocket echo that first says which key exchange it is running on. <code>/metrics</code> counts handshakes by group, protocol and policy. <code>/ca.pem</code> is the root for the cnsa2 certificate.</p></section>
+
+<section id="terminal"><h2>Test from a terminal</h2>
+<p><code>pqcurl</code> ships with UniComm (see <a href="#download">Download</a>). It prints <code>key_exchange=… post_quantum=true|false</code> on every request.</p>
+<div id="term"></div>
+<h3>Without UniComm</h3>
+<p>OpenSSL 3.5+ can force the hybrid group:</p><pre data-t>openssl s_client -connect HOST:443 -groups X25519MLKEM768 -brief &lt;/dev/null</pre>
+<p>macOS <code>/usr/bin/curl</code> negotiates classical X25519, so it shows the fallback, not a failure. Against the pq-required port it is refused:</p><pre data-t>curl -sv https://HOST:8446/ 2>&amp;1 | grep -iE "SSL|alert|error"</pre>
+<p>Chrome and Firefox: open DevTools → Security (Chrome) to see <code>X25519MLKEM768</code>, or just look at the <a href="#overview">Overview</a>.</p></section>
+
+<section id="configure"><h2>Configure your app</h2>
+<h3>Go, pure crypto/tls (no CGO): server</h3>
+<p>Go 1.24+ ships X25519MLKEM768. This is the UniComm policy expressed in crypto/tls (from <code>mvp/relay/goclient/policy.go</code>):</p>
+<pre>cfg := &amp;tls.Config{MinVersion: tls.VersionTLS13,
+    // hybrid: PQ first, classical fallback. pq-required: only tls.X25519MLKEM768.
+    CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}}
+srv := &amp;http.Server{Addr: ":443", TLSConfig: cfg}
+http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+    pq := r.TLS.CurveID == tls.X25519MLKEM768
+    fmt.Fprintf(w, "key_exchange=%s post_quantum=%v\n", r.TLS.CurveID, pq)
+})
+log.Fatal(srv.ListenAndServeTLS("fullchain.pem", "privkey.pem"))</pre>
+<h3>Go, pure crypto/tls: client that refuses classical servers</h3>
+<pre>import "github.com/muthuishere/unicomm/mvp/relay/goclient"
+
+cfg, _ := goclient.TLSConfig(goclient.PQRequired)   // or goclient.Hybrid
+c := &amp;http.Client{Transport: &amp;http.Transport{TLSClientConfig: cfg}}
+resp, err := c.Get("https://HOST:8446/")             // a classical server fails the handshake
+name, pq := goclient.KeyExchange(*resp.TLS)</pre>
+<h3>Go binding over the Rust core (HTTPS, HTTP/3, cnsa2)</h3>
+<pre>import "github.com/muthuishere/unicomm/mvp/bindings/go/unicomm"
+
+c := &amp;unicomm.Client{Policy: unicomm.PolicyPQRequired, HTTP3: true}
+r, err := c.Get("https://HOST/")
+fmt.Println(r.Protocol, r.KeyExchange, r.PostQuantum)   // HTTP/3 X25519MLKEM768 true
+// errors carry a code: unicomm.PQRequired when the server is classical</pre>
+<p class="note">The binding loads the UniComm shared library (from the release archive) at runtime. Python, TypeScript, C# and Java bindings exist in the repo but are not re-verified for v0.1.0.</p>
+<h3>Browser / JavaScript</h3>
+<p>You don't configure the browser: Chrome 131+, Edge, Firefox 132+ and Safari 26+ offer X25519MLKEM768 by default. Your job is the <b>server</b>. Point your page at a UniComm (or PQ-enabled) endpoint and the same <code>fetch</code> / <code>new WebSocket("wss://…")</code> code becomes post-quantum.</p>
+<pre>const ws = new WebSocket("wss://HOST/ws");
+ws.onmessage = e => console.log(e.data);   // "hello over wss, key_exchange=X25519MLKEM768 post_quantum=true"</pre>
+<h3>Behind Cloudflare or a load balancer</h3>
+<p>Whoever terminates TLS decides the key exchange. Use DNS-only (grey cloud) or TCP passthrough if visitors must see your handshake. With an orange-cloud proxy, the visitor sees Cloudflare's handshake and you control only the Cloudflare-to-origin leg.</p></section>
+
+<section id="policies"><h2>Policies</h2><div class="card"><table>
+<tr><th>Policy</th><th>Key exchange offered</th><th>Classical peer</th><th>HTTP/3</th><th>Use it for</th></tr>
+<tr><td><code>hybrid</code> (default)</td><td>X25519MLKEM768, then X25519, P-256, P-384</td><td>allowed, reported as <code>post_quantum=false</code></td><td>yes</td><td>public services</td></tr>
+<tr><td><code>pq-required</code></td><td>X25519MLKEM768 only</td><td>refused, <code>PQ_REQUIRED</code></td><td>yes</td><td>service-to-service, anything recorded today and secret in 10 years</td></tr>
+<tr><td><code>cnsa2</code></td><td>MLKEM1024 only, AES-256-GCM, ML-DSA-87 / P-384 certs</td><td>refused</td><td>no (rustls QUIC needs AES-128-GCM)</td><td>NSA CNSA 2.0 shaped deployments</td></tr>
+<tr><td><code>classical</code></td><td>X25519, P-256, P-384</td><td>allowed</td><td>yes</td><td>legacy interop, benchmarks (explicit opt-in)</td></tr></table></div>
+<p><b>hybrid does not prevent downgrade.</b> An attacker who can tamper with the handshake can't force a weaker group in TLS 1.3, but a peer that never offers ML-KEM will still connect classically. If that matters, use <code>pq-required</code>.</p></section>
+
+<section id="selfhost"><h2>Run this server yourself</h2>
+<pre>git clone https://github.com/muthuishere/unicomm && cd unicomm/mvp
+cargo build --release
+# local, loopback only, self-signed dev CA:
+./target/release/pq-mvp --demo-insecure --profile cnsa2
+# public, like this site (real certificate on every listener except cnsa2):
+./target/release/pq-mvp --public --https-port 443 --http-port 80 --demo-insecure --profile cnsa2 \
+  --cert /etc/letsencrypt/live/HOST/fullchain.pem --key /etc/letsencrypt/live/HOST/privkey.pem \
+  --domain HOST --cert-dir /var/lib/unicomm/certs</pre>
+<p>Open TCP 80, 443, 8444-8446 and <b>UDP 443, 8444, 8446</b> (HTTP/3). This site runs that command in a Docker container with host networking on a small VPS, with a Let's Encrypt certificate.</p></section>
+
+<section id="download"><h2>Download</h2>
+<p>Release <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.0">v0.1.0</a> (pre-release): macOS arm64 and Windows x64 archives with <code>pq-mvp</code>, <code>pqcurl</code>, <code>unicomm</code> and the shared library, plus SHA256SUMS. Linux: build from source (above).</p>
+<p>Source, ADRs, benchmarks and the interop matrix: <a href="https://github.com/muthuishere/unicomm">github.com/muthuishere/unicomm</a> (Apache-2.0).</p></section>
+
+<section id="docs"><h2>Library docs</h2>
+<p>The UniComm library documentation (API, bindings, policies, ADRs) is published at <a id="ghp" href="https://muthuishere.github.io/unicomm/">muthuishere.github.io/unicomm</a>.</p>
+<p>Source: <a href="https://github.com/muthuishere/unicomm">github.com/muthuishere/unicomm</a>. Agents can run <code>unicomm agent</code> for machine-readable instructions.</p></section>
+
+<section id="limits"><h2>Limits &amp; honesty</h2><ul>
+<li>Prototype. Not audited, not certified, not production-ready.</li>
+<li>The <b>key exchange</b> here is post-quantum. The Let's Encrypt <b>certificate signature</b> is still classical (ECDSA/RSA): browsers don't accept post-quantum certificates yet. That is fine for harvest-now-decrypt-later, which attacks the key exchange, not the signature.</li>
+<li>Plain <code>http://</code> and <code>ws://</code> are here only for comparison. They are never post-quantum because they are not encrypted at all.</li>
+<li>Numbers in the repo are macOS loopback figures; there is no third-party benchmark.</li></ul></section>
+</main>
+<script>
+const H0=location.hostname, onHttps=location.protocol==="https:";let SITE={https_port:443,http_port:80,pq_required_port:8446,classical_port:8444,cnsa2_port:8445};
+const hp=p=>p==443?"":":"+p, pp=p=>p==80?"":":"+p;let H=H0;
+document.querySelectorAll("pre").forEach(p=>{p.innerHTML=p.innerHTML.replaceAll("HOST",H);const b=document.createElement("button");b.className="copy";b.textContent="copy";b.onclick=()=>navigator.clipboard.writeText(p.innerText.replace(/copy$/,"").trim());p.appendChild(b)});
+document.querySelectorAll("code").forEach(c=>c.innerHTML=c.innerHTML.replaceAll("HOST",H));
+function buildAll(){const HS=H0+hp(SITE.https_port),HP=H0+pp(SITE.http_port);H=HS;
+EPS=[
+ ["https://"+H+"/","TCP · HTTP/2, HTTP/1.1","hybrid","post-quantum by default, classical fallback reported"],
+ ["https://"+H+"/ (QUIC)","UDP 443 · HTTP/3","hybrid","post-quantum over QUIC"],
+ ["wss://"+H+"/ws","TCP · WebSocket over TLS","hybrid","post-quantum WebSocket"],
+ ["https://"+H0+":"+SITE.pq_required_port+"/","TCP + UDP · h2 + HTTP/3","pq-required","classical clients refused"],
+ ["https://"+H0+":"+SITE.cnsa2_port+"/","TCP","cnsa2","ML-KEM-1024 + ML-DSA-87 (pqcurl)"],
+ ["https://"+H0+":"+SITE.classical_port+"/","TCP + UDP","classical","the old way, for comparison"],
+ ["https://"+H+"/sse","SSE over h2 / HTTP/3","hybrid","server push stream"],["https://"+H+"/stream","chunked over h2 / HTTP/3","hybrid","streamed body"],["https://"+H+"/download?bytes=N · POST /upload","h2 / HTTP/3","hybrid","throughput"],["https://"+H+"/media/demo.mp4 · demo.m3u8","h2 / HTTP/3, Range","hybrid","video streaming"],["wss://"+H+"/room/NAME","WebSocket over TLS","hybrid","chat + WebRTC signaling"],
+ ["http://"+HP+"/","TCP, plaintext","none","baseline: no encryption"],
+ ["ws://"+HP+"/ws","TCP, plaintext","none","baseline WebSocket"]];
+document.getElementById("eps").innerHTML=EPS.map(e=>"<tr><td><code>"+e[0]+"</code></td><td>"+e[1]+"</td><td>"+e[2]+"</td><td>"+e[3]+"</td></tr>").join("");
+TERM=[["HTTPS, hybrid","pqcurl https://"+H+"/"],["HTTP/3, hybrid","pqcurl --http3 https://"+H+"/"],["WSS","pqcurl wss://"+H+"/ws -d hello"],["pq-required (TCP and QUIC)","pqcurl --policy pq-required https://"+H+":8446/\npqcurl --policy pq-required --http3 https://"+H+":8446/"],["Classical client against pq-required: refused (exit 1)","pqcurl --policy classical https://"+H+":8446/"],["cnsa2: ML-KEM-1024 + ML-DSA-87","curl -so ca.pem http://"+H+"/ca.pem\npqcurl --policy cnsa2 --cacert ca.pem https://"+H+":8445/"],["Classical listener","pqcurl https://"+H+":8444/"],["Plain HTTP and WS (baseline)","pqcurl http://"+H+"/\npqcurl ws://"+H+"/ws -d hello"]];
+document.getElementById("term").innerHTML=TERM.map(t=>"<h3>"+t[0]+"</h3><pre>"+t[1]+"<button class=copy onclick='navigator.clipboard.writeText(this.parentNode.firstChild.textContent)'>copy</button></pre>").join("");
+function pill(c,t){return '<span class="pill '+c+'">'+t+"</span>"}
+async function j(u){const r=await fetch(u,{headers:{Accept:"application/json"},cache:"no-store"});return r.json()}
+function wsTest(u){return new Promise(res=>{let done=false;try{const w=new WebSocket(u);const t=setTimeout(()=>{if(!done){done=true;res({err:"timeout"});try{w.close()}catch(e){}}},6000);w.onmessage=e=>{if(done)return;done=true;clearTimeout(t);const m=/key_exchange=(\S+) post_quantum=(\w+)/.exec(e.data)||[];res({kx:m[1]||"none",pq:m[2]==="true",msg:e.data});w.close()};w.onerror=()=>{if(!done){done=true;clearTimeout(t);res({err:"connection failed"})}}}catch(e){res({err:String(e)})}})}
+TESTS=[
+ {n:"HTTPS (hybrid)",u:"https://"+H+"/",want:"pq",f:()=>j("https://"+H+"/")},
+ {n:"HTTP/3 (hybrid)",u:"https://"+H+"/ over QUIC",want:"h3",f:async()=>{let d;for(let i=0;i<6;i++){d=await j("https://"+H+"/?h3="+i);if(/3/.test(d.protocol))break;await new Promise(r=>setTimeout(r,700))}return d}},
+ {n:"WSS (hybrid)",u:"wss://"+H+"/ws",want:"pq",ws:true,f:()=>wsTest("wss://"+H+"/ws")},
+ {n:"pq-required",u:"https://"+H0+":"+SITE.pq_required_port+"/",want:"pq",f:()=>j("https://"+H0+":"+SITE.pq_required_port+"/")},
+ {n:"WSS pq-required",u:"wss://"+H0+":"+SITE.pq_required_port+"/ws",want:"pq",ws:true,f:()=>wsTest("wss://"+H0+":"+SITE.pq_required_port+"/ws")},
+ {n:"classical listener",u:"https://"+H0+":"+SITE.classical_port+"/",want:"classical",f:()=>j("https://"+H0+":"+SITE.classical_port+"/")},
+ {n:"cnsa2 (expected to fail in a browser)",u:"https://"+H0+":"+SITE.cnsa2_port+"/",want:"fail",f:()=>j("https://"+H0+":"+SITE.cnsa2_port+"/")},
+ {n:"plain HTTP",u:"http://"+HP+"/",want:"plain",plain:true,f:()=>j("http://"+HP+"/")},
+ {n:"plain WS",u:"ws://"+HP+"/ws",want:"plain",plain:true,ws:true,f:()=>wsTest("ws://"+HP+"/ws")}];
+document.getElementById("tests").innerHTML=TESTS.map((t,i)=>"<tr><td>"+t.n+"</td><td><code>"+t.u+"</code></td><td id=r"+i+">"+pill("mut","not run")+"</td><td id=k"+i+"></td><td id=p"+i+"></td></tr>").join("");
+if(onHttps)document.getElementById("mixnote").innerHTML='Browsers never let an https page open plain http:// or ws:// (the "mixed content" rule), so those two rows need the page itself to be loaded over http. <button class="run" onclick="location.href=\'http://'+HP+'/#live-run\'">Run every row from the http page</button>';
+document.getElementById("rtc-room").value="call-"+Math.random().toString(36).slice(2,7);}
+async function runAll(){for(let i=0;i<TESTS.length;i++){const t=TESTS[i],R=document.getElementById("r"+i),K=document.getElementById("k"+i),P=document.getElementById("p"+i);
+ if(t.plain&&onHttps){R.innerHTML=pill("mut","needs the http page ↓");continue}R.innerHTML=pill("mut","running…");
+ let d;try{d=await t.f()}catch(e){d={err:"connection failed"}}
+ if(d.err){R.innerHTML=t.want==="fail"?pill("ok","refused, as expected"):pill("bad",d.err);continue}
+ const kx=d.key_exchange||d.kx||"none",pq=d.post_quantum??d.pq;K.innerHTML="<code>"+kx+"</code>";P.textContent=d.protocol||(t.ws?(t.plain?"WebSocket":"WebSocket over TLS"):"");
+ let c,txt;if(t.want==="plain"){c="warn";txt="works, not encrypted"}else if(t.want==="classical"){c=pq?"warn":"ok";txt=pq?"PQ (unexpected)":"classical, as configured"}else if(t.want==="fail"){c="warn";txt="connected"}else if(t.want==="h3"){const h3=/3/.test(d.protocol||"");c=h3&&pq?"ok":pq?"warn":"bad";txt=h3?(pq?"HTTP/3 + post-quantum":"HTTP/3, classical"):"still on TCP (UDP blocked?)"}else{c=pq?"ok":"bad";txt=pq?"post-quantum":"classical"}
+ R.innerHTML=pill(c,txt)}}
+async function me(){try{const d=await j("/");document.getElementById("c-proto").textContent=d.protocol;document.getElementById("c-kx").textContent=d.key_exchange;document.getElementById("c-cipher").textContent=d.cipher;document.getElementById("c-pol").textContent=d.policy;
+ document.getElementById("c-verdict").innerHTML=d.post_quantum?pill("ok","Quantum-safe key exchange")+" Recorded traffic from this session can't be decrypted later by a quantum computer.":(d.key_exchange==="none"?pill("warn","Not encrypted")+' This page came over plain HTTP. <a href="https://'+H+'/">Switch to https://</a>':pill("bad","Classical key exchange")+" Your client didn't offer ML-KEM, so the server fell back. Update your browser or client.");
+ document.getElementById("c-h3").textContent=/3/.test(d.protocol)?"You are on HTTP/3 (QUIC).":(onHttps?"Reload once: your browser should switch to HTTP/3 after seeing Alt-Svc.":"")}catch(e){document.getElementById("c-verdict").textContent="Could not read the connection: "+e}}
+let EPS,TERM,TESTS;
+function route(){let id=(location.hash||"#overview").slice(1);if(id==="live-run"){id="live";setTimeout(runAll,300)}id=id.split("?")[0];document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id===id));document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+id))}
+fetch("/site.json",{cache:"no-store"}).then(r=>r.json()).then(s=>{SITE=s}).catch(()=>{}).finally(()=>{buildAll();addEventListener("hashchange",route);route();me()});
+const $=id=>document.getElementById(id);
+function runSSE(){const o=$("sse-out");o.textContent="";$("sse-st").innerHTML=pill("mut","connecting…");const es=new EventSource("/sse");
+ es.addEventListener("tick",e=>{const d=JSON.parse(e.data);$("sse-st").innerHTML=pill(d.post_quantum?"ok":"bad",d.protocol+" · "+d.key_exchange);o.textContent+="#"+d.n+"  "+new Date(d.ts).toLocaleTimeString()+"  "+d.protocol+"  "+d.key_exchange+"\n";o.scrollTop=1e9;if(d.n>=19){es.close();$("sse-st").innerHTML+=" "+pill("ok","done")}});es.onerror=()=>{es.close()}}
+async function runStream(){const o=$("st-out");o.textContent="";$("st-st").innerHTML=pill("mut","streaming…");const t0=performance.now();const r=await fetch("/stream",{cache:"no-store"});const rd=r.body.getReader();const dec=new TextDecoder();let last;
+ for(;;){const {value,done}=await rd.read();if(done)break;const s=dec.decode(value);s.trim().split("\n").forEach(l=>{if(!l)return;last=JSON.parse(l);o.textContent+=((performance.now()-t0)|0)+" ms  chunk "+last.chunk+"  "+last.protocol+"  "+last.key_exchange+"\n"})}
+ $("st-st").innerHTML=last?pill(last.post_quantum?"ok":"bad",last.protocol+" · "+last.key_exchange):pill("bad","no data")}
+function runPing(){const o=$("ping-out");o.innerHTML=pill("mut","connecting…");const w=new WebSocket((onHttps?"wss://":"ws://")+location.host+"/ws");let kx="",n=0,t0,ts=[];
+ w.onmessage=e=>{if(!kx){const m=/key_exchange=(\S+) post_quantum=(\w+)/.exec(e.data)||[];kx=m[1]||"none";n=0;t0=performance.now();w.send("p0");return}ts.push(performance.now()-t0);n++;if(n<20){t0=performance.now();w.send("p"+n)}else{w.close();ts.sort((a,b)=>a-b);o.innerHTML=pill(kx.includes("MLKEM")?"ok":"warn",kx)+" median "+ts[10].toFixed(1)+" ms · min "+ts[0].toFixed(1)+" ms · max "+ts[19].toFixed(1)+" ms"}};w.onerror=()=>o.innerHTML=pill("bad","failed")}
+async function runSpeed(){const o=$("speed-out");o.innerHTML=pill("mut","downloading…");const N=10*1024*1024;let t=performance.now();const r=await fetch("/download?bytes="+N+"&r="+Math.random(),{cache:"no-store"});const b=await r.arrayBuffer();const dl=b.byteLength*8/((performance.now()-t)/1000)/1e6;
+ o.innerHTML=pill("mut","uploading…");t=performance.now();const u=await (await fetch("/upload",{method:"POST",body:new Uint8Array(N)})).json();const ul=u.bytes*8/((performance.now()-t)/1000)/1e6;
+ o.innerHTML=pill(u.post_quantum?"ok":"bad",u.protocol+" · "+u.key_exchange)+" download "+dl.toFixed(0)+" Mbit/s · upload "+ul.toFixed(0)+" Mbit/s"}
+// HLS: native where supported, else a minimal MSE loader for the single-rendition TS playlist is not trivial; use the MP4 fallback note.
+(function(){const v=$("v-hls");if(v.canPlayType("application/vnd.apple.mpegurl")){v.src="/media/demo.m3u8";$("hls-st").textContent="Playing HLS natively."}else{$("hls-st").innerHTML="This browser has no native HLS. Open the page in Safari or on iOS, or play the playlist with any HLS player: <code>"+location.origin+"/media/demo.m3u8</code>"}})();
+let chatWs;function chatLine(h){const l=$("chat-log");l.insertAdjacentHTML("beforeend","<div>"+h+"</div>");l.scrollTop=1e9}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+function chatJoin(){if(chatWs)chatWs.close();const room=$("chat-room").value.replace(/[^\w-]/g,"")||"lobby";chatWs=new WebSocket((onHttps?"wss://":"ws://")+location.host+"/room/chat-"+room);
+ chatWs.onmessage=e=>{const d=JSON.parse(e.data);if(d.type==="welcome"){$("chat-st").innerHTML=pill(d.post_quantum?"ok":"warn","you: "+d.key_exchange)+" "+d.peers+" others here";return}
+  if(d.type==="join"){chatLine('<span class="note">someone joined ('+esc(d.key_exchange)+")</span>");return}if(d.type==="leave"){chatLine('<span class="note">someone left</span>');return}
+  const m=d.msg||{};chatLine(pill(d.post_quantum?"ok":"warn",d.post_quantum?"PQ":"classical")+" <b>"+esc(m.name||"anon")+"</b>: "+esc(m.text||""))};
+ chatWs.onclose=()=>$("chat-st").innerHTML=pill("mut","disconnected")}
+function chatSend(){const t=$("chat-msg").value.trim();if(!t||!chatWs||chatWs.readyState!==1)return;const name=$("chat-name").value.trim()||"anon";chatWs.send(JSON.stringify({type:"chat",name,text:t}));chatLine(pill("ok","me")+" <b>"+esc(name)+"</b>: "+esc(t));$("chat-msg").value=""}
+let pc,dc,sig;function rlog(s){const o=$("rtc-log");if(o.textContent==="–")o.textContent="";o.textContent+=s+"\n";o.scrollTop=1e9}
+async function rtcStart(cam){const room=$("rtc-room").value.replace(/[^\w-]/g,"");$("rtc-link").textContent=location.origin+"/#webrtc?room="+room;
+ pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+ if(cam){try{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:true});$("rtc-local").srcObject=s;s.getTracks().forEach(t=>pc.addTrack(t,s))}catch(e){rlog("camera: "+e.message)}}
+ pc.ontrack=e=>{$("rtc-remote").srcObject=e.streams[0]};pc.ondatachannel=e=>bindDc(e.channel);
+ pc.onicecandidate=e=>{if(e.candidate)sig.send(JSON.stringify({type:"ice",c:e.candidate}))};
+ pc.onconnectionstatechange=()=>{$("rtc-st").innerHTML+=" "+pill(pc.connectionState==="connected"?"ok":"mut","peer "+pc.connectionState)};
+ sig=new WebSocket((onHttps?"wss://":"ws://")+location.host+"/room/rtc-"+room);
+ sig.onmessage=async e=>{const d=JSON.parse(e.data);if(d.type==="welcome"){$("rtc-st").innerHTML=pill(d.post_quantum?"ok":"warn","signaling: "+d.key_exchange);if(d.peers>0){bindDc(pc.createDataChannel("chat"));const o=await pc.createOffer();await pc.setLocalDescription(o);sig.send(JSON.stringify({type:"sdp",d:pc.localDescription}));rlog("sent offer")}else rlog("waiting for the other side… share the link below");return}
+  const m=d.msg;if(!m)return;if(m.type==="sdp"){await pc.setRemoteDescription(m.d);rlog("got "+m.d.type+" (via "+d.key_exchange+")");if(m.d.type==="offer"){const a=await pc.createAnswer();await pc.setLocalDescription(a);sig.send(JSON.stringify({type:"sdp",d:pc.localDescription}));rlog("sent answer")}}else if(m.type==="ice"){try{await pc.addIceCandidate(m.c)}catch(e){}}}}
+function bindDc(c){dc=c;dc.onopen=()=>rlog("data channel open (peer-to-peer)");dc.onmessage=e=>rlog("peer: "+e.data)}
+function rtcSend(){const t=$("rtc-msg").value;if(dc&&dc.readyState==="open"){dc.send(t);rlog("me: "+t);$("rtc-msg").value=""}}
+(function(){const m=/room=([\w-]+)/.exec(location.hash);if(m)setTimeout(()=>{$("rtc-room").value=m[1]},50)})();
+</script></body></html>

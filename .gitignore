@@ -14,3 +14,4 @@ mvp/certs/
 .DS_Store
 # private, never published
 private/
+mvp/deploy/site/media/
