@@ -63,6 +63,15 @@ unicomm doctor
 ```
 Home: `~/.unicomm` (or `$UNICOMM_HOME`). Local-CA certificates only work where the CA is trusted (dev, staging, internal mTLS). Public domains use Let's Encrypt.
 
+### API-to-API: `unicomm serve` and `unicomm connect` (prototype, [docs/api-to-api.md](../docs/api-to-api.md))
+Put post-quantum TLS in front of an existing plain-HTTP API, or let a legacy client reach a remote one over PQ TLS, without changing either program:
+```sh
+unicomm serve --listen 0.0.0.0:8446 --upstream http://127.0.0.1:8080 --policy pq-required --cert fullchain.pem --key key.pem [--client-ca ca.pem] [--http3] [--metrics-path /_unicomm/metrics]
+unicomm connect --listen 127.0.0.1:9000 --to https://api.example:8446 --policy pq-required [--cacert ca.pem] [--cert c.pem --key k.pem]
+unicomm serve --tcp --upstream 127.0.0.1:5432 …      # any TCP service; pair with: unicomm connect --tcp --to host:8446 …
+```
+`serve`: HTTP/1.1 + h2 (+ HTTP/3), WebSocket and SSE passthrough, adds `X-Forwarded-For/Proto` and `X-UniComm-Key-Exchange` / `X-UniComm-PQ` to the upstream request and strips any client-sent `X-UniComm-*`, one JSON log line per handshake, optional mTLS. `connect` with `pq-required` refuses a server that negotiates classical (502, `PQ_REQUIRED`, logged). Limits: the plain legs are unencrypted (loopback/private network only), no connection pooling, no gRPC, no auth or rate limiting; see the doc. Test: `cargo test --release --test proxy_it -- --nocapture` (starts a tiny upstream plus real serve/connect processes).
+
 ## TLS policy (MVP 0.3)
 - **Policy:** configurable on every listener, client, the C ABI and every binding; default `hybrid`. Use `pq-required` (or `cnsa2`) where downgrade is forbidden, e.g. NSA advisory PP-26-4956 (Dec 2026): "exclusively use the approved cryptography profile". `profile: "default"` is an alias of `hybrid`.
 - **Policies:** `hybrid` = X25519MLKEM768, X25519, secp256r1, secp384r1 (TLS 1.3, 1.2 allowed over TCP). `pq-required` = X25519MLKEM768 only (RFC 10024). `classical` = X25519, secp256r1, secp384r1. `cnsa2` = MLKEM1024 only, TLS_AES_256_GCM_SHA384, and ML-DSA-87 certificates where the stack allows (ADR-0016). It is for NSS and native/internal links; browsers can't do it. The bindings accept `policy: "cnsa2"`. `pq-mvp --profile cnsa2` adds a cnsa2 listener on **:8445** (MLKEM1024, TLS13_AES_256_GCM_SHA384, an ML-DSA-87 leaf under the P-384 root).

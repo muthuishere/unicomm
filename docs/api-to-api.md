@@ -1,0 +1,139 @@
+# API-to-API post-quantum exposure (prototype)
+
+Put post-quantum TLS in front of an API you already have, without touching its code. Two commands of the Rust `unicomm` binary:
+
+- `unicomm serve`: TLS-terminating reverse proxy. Listens on TLS, talks plain HTTP (or raw TCP) to your service.
+- `unicomm connect`: local plain-HTTP (or raw TCP) proxy. Your legacy client calls `http://127.0.0.1:9000` and the request leaves over TLS with the policy you pick.
+
+Status: prototype, not audited. TLS is rustls + aws-lc-rs through the same policy code as the rest of UniComm (hybrid, pq-required, cnsa2). No custom crypto.
+
+## The picture
+
+```
+  caller process                    caller host                       network                  callee host                        callee process
+ +--------------+  plain HTTP   +------------------+  TLS 1.3, X25519MLKEM768  +------------------+  plain HTTP   +--------------+
+ | legacy app   | ------------> | unicomm connect  | ========================> | unicomm serve    | ------------> | your API    |
+ | (any lang)   | 127.0.0.1:9000| --policy         |   (post-quantum hybrid)   | --policy         | 127.0.0.1:8080| (unchanged) |
+ +--------------+               | pq-required      |                           | hybrid|pq-req.   |               +--------------+
+        ^   plain only on        +------------------+                           +------------------+  plain only on loopback
+        |   loopback / private net                                                      |
+        +-- response gets X-UniComm-Key-Exchange / X-UniComm-PQ           adds to the upstream request:
+                                                                           X-Forwarded-For, X-Forwarded-Proto,
+ Without connect: a PQ-capable client (browser, Go 1.24+, pqcurl,          X-UniComm-Key-Exchange, X-UniComm-PQ,
+ OpenSSL 3.5+) can talk to "serve" directly over https / h2 / h3.          X-UniComm-Policy, X-UniComm-Protocol,
+                                                                           X-UniComm-Client-Subject (mTLS only)
+```
+
+The two plain legs are not encrypted. Keep them on loopback or a private network (same pod, same host, a docker network).
+
+## serve
+
+```
+unicomm serve --listen 0.0.0.0:8443 --upstream http://127.0.0.1:8080 \
+  --policy hybrid|pq-required|cnsa2 \
+  --cert fullchain.pem --key key.pem \
+  [--client-ca clients-ca.pem]      # mTLS: require a client certificate signed by this CA
+  [--http3]                          # also UDP/8443 (QUIC); not with cnsa2 or --tcp
+  [--metrics-path /_unicomm/metrics] # Prometheus counters; shadows an upstream route of that path
+  [--tcp]                            # TLS-terminate any TCP service instead of HTTP
+  [--cert-dir certs]                 # dev PKI used when --cert is omitted (same layout as pq-mvp)
+```
+
+- HTTP/1.1 and h2 (ALPN), optional HTTP/3. The upstream leg is always plain HTTP/1.1, one TCP connection per request.
+- WebSocket upgrade passes through (HTTP/1.1 only; HTTP/2 extended CONNECT and WebSocket over HTTP/3 are not supported).
+- Response bodies stream without buffering (SSE, chunked). HTTP/1.1 and h2 request bodies stream too. HTTP/3 request bodies are buffered up to 64 MiB.
+- Request headers: hop-by-hop headers dropped; any client-sent `X-UniComm-*`, `Forwarded`, `X-Forwarded-*`, `X-Real-IP` removed and replaced by what the proxy saw. If another load balancer sits in front, its client address is NOT preserved (serve is meant to be the edge). `Host` is kept.
+- Your service reads `X-UniComm-PQ: true` / `X-UniComm-Key-Exchange: X25519MLKEM768` to log or enforce per request. Only trust them when the service is reachable through serve alone.
+- Logs: one JSON line per handshake on stdout (the same format as pq-mvp: `handshake`, `handshake_refused`), plus a `ready` line with the bound port. A client with no certificate on an mTLS listener shows up as `handshake_refused` with reason `client_cert_required`.
+- Without `--cert` it uses the local dev PKI (created in --cert-dir, P-384 CA, leaf for localhost/127.0.0.1/::1). Public domains need a real certificate.
+
+## connect
+
+```
+unicomm connect --listen 127.0.0.1:9000 --to https://api.example:8446 \
+  --policy hybrid|pq-required|cnsa2 \
+  [--cacert ca.pem]                  # trust only this CA (default: OS trust store)
+  [--cert client.pem --key client-key.pem]   # mTLS client identity
+  [--server-name localhost]          # verify the certificate against this name instead of the host in --to
+  [--tcp]                            # raw TCP mode, --to host:port
+```
+
+- The legacy app calls `http://127.0.0.1:9000/path`; the request goes to `--to` (a path prefix in --to is prepended). `Host` is rewritten to the remote host. Request and response bodies stream; WebSocket upgrade passes through.
+- Each request opens a new TCP + TLS connection to the remote (no pooling yet). A hybrid or PQ handshake costs about +30-40 us CPU and +2.3 KB versus classical (docs/benchmarks.md), but the round trips still add latency on a real network. Do not put it on a hot path of thousands of requests per second without measuring.
+- Every response carries `X-UniComm-Key-Exchange`, `X-UniComm-PQ`, `X-UniComm-Policy` so the caller can see what was negotiated.
+- **pq-required (and cnsa2) fail closed.** If the server only offers classical key exchange, the legacy app gets `502` with `X-UniComm-Error: PQ_REQUIRED` and a JSON body, and connect logs `{"event":"connect_refused","code":"PQ_REQUIRED",...}`. Other codes: `CERT_UNTRUSTED`, `TLS_HANDSHAKE`, `CONNECT`, `TIMEOUT`, `UPSTREAM`.
+- **hybrid does not prevent downgrade.** It uses X25519MLKEM768 when the server supports it and falls back to classical otherwise; the response header `X-UniComm-PQ: false` is the only sign. Use pq-required where a downgrade must not happen.
+- `--tcp`: connect listens on a local TCP port and TLS-wraps every connection to `--to host:port`; the other end must be `serve --tcp` (or any TLS terminator). It wraps the whole stream from the first byte, so it works for protocols that do not negotiate TLS themselves: set the client to plain mode (for Postgres, `sslmode=disable` towards the local port; the PQ TLS is the tunnel).
+- The listener defaults to loopback. Binding it elsewhere lets anyone who can reach the port call the remote API with this client's identity (connect warns on stderr).
+
+## Example 1: Go service calls a Python service
+
+Python service (plain HTTP, unchanged) on host B:
+
+```
+python3 -m http.server 8080 --bind 127.0.0.1        # or your Flask/FastAPI app
+unicomm serve --listen 0.0.0.0:8446 --upstream http://127.0.0.1:8080 --policy pq-required \
+  --cert /etc/unicomm/fullchain.pem --key /etc/unicomm/key.pem
+```
+
+Go service on host A. Either call the sidecar (no Go changes beyond the URL):
+
+```
+unicomm connect --listen 127.0.0.1:9000 --to https://py.internal.example:8446 --policy pq-required
+```
+```go
+resp, err := http.Get("http://127.0.0.1:9000/items")   // plain to the sidecar, PQ TLS to host B
+fmt.Println(resp.Header.Get("X-UniComm-Key-Exchange")) // X25519MLKEM768
+```
+
+or, with Go 1.24+, use the standard library directly against `serve` (Go negotiates X25519MLKEM768 by default; set `tls.Config.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}` to refuse anything else) and skip connect. The Go binding in `bindings/go` does the same with the UniComm error codes.
+
+## Example 2: sidecar in docker-compose
+
+Not run in this repository's tests; the commands it wraps are. Untested compose file, check it before relying on it:
+
+```yaml
+services:
+  api:                       # your existing service, listens on 8080 inside the network only
+    image: myorg/api
+    expose: ["8080"]
+  pq-edge:                   # the PQ front door
+    image: unicomm            # build from this repo's mvp/ (cargo build --release --bin unicomm)
+    command: >
+      unicomm serve --listen 0.0.0.0:8446 --upstream http://api:8080 --policy pq-required
+      --cert /certs/fullchain.pem --key /certs/key.pem
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8446:8446", "8446:8446/udp"]
+  client-app:                # a legacy caller that only speaks http
+    image: myorg/client
+    environment: { REMOTE_API: "http://pq-out:9000" }
+  pq-out:
+    image: unicomm
+    command: unicomm connect --listen 0.0.0.0:9000 --to https://api.partner.example:8446 --policy pq-required
+    # 0.0.0.0 is needed so other containers can reach it: keep this on a private compose network, never publish the port
+```
+
+## Verify
+
+```
+pqcurl https://host:8446/ --policy pq-required           # prints key_exchange=X25519MLKEM768 post_quantum=true
+curl -s -D- http://127.0.0.1:9000/ | grep -i x-unicomm   # via connect
+cd mvp && cargo test --release --test proxy_it -- --nocapture
+```
+
+`proxy_it` starts a tiny axum upstream plus real `unicomm serve`/`connect` processes and checks: request and 300 kB body round trip, X25519MLKEM768 and X-UniComm-PQ seen by the upstream, spoofed X-UniComm-* dropped, SSE not buffered, WebSocket echo, h2 and HTTP/3 clients, metrics, pq-required connect refusing a classical-only listener (and the real pq-mvp :8444 when the demo ports are free), mTLS with and without a client certificate, and `--tcp` mode.
+
+## Honest limits
+
+- Prototype. Not audited, not certified, not a drop-in for a hardened gateway (Envoy, HAProxy, nginx). It is a small, readable proxy to adopt PQ TLS now, and to learn what your traffic does.
+- The plain legs are unencrypted. Loopback or private network only.
+- Protecting a connection does not make the service safe: auth, rate limits, request size limits, header limits and slowloris protection are not done here (only 10 s dial and handshake timeouts).
+- No connection pooling or keep-alive to the upstream or the remote; one TCP (and TLS) connection per request.
+- Upstream leg is HTTP/1.1 only: gRPC (needs h2 and trailers to the upstream) does not work through serve. WebSocket only over HTTP/1.1.
+- HTTP/3: request bodies buffered (64 MiB cap), no WebSocket, not available with cnsa2 or --tcp. No HTTP/3 in connect.
+- No config reload, no graceful drain, no health endpoint, no access log (only handshake and refusal events).
+- `X-Forwarded-For` is overwritten with the TLS peer address, so serve behind another proxy shows that proxy's address.
+- cnsa2 works over TCP only and needs an ML-DSA-87 or P-384 certificate; browsers cannot talk to it. The dev PKI issues the right certificate for it.
+- Post-quantum protects the key exchange (harvest-now-decrypt-later). Certificates and signatures are still classical (P-384) unless you use cnsa2 with ML-DSA-87.
+- The dev PKI only names localhost/127.0.0.1/::1. For other hosts use real certificates, or `--server-name localhost` with the dev CA in a lab.
+- Tested on macOS arm64 loopback only. No Windows or Linux run of these commands yet, no load test.

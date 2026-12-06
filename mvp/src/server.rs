@@ -245,16 +245,17 @@ fn profile_label(kx: Kx) -> &'static str { Policy::from_kx(kx).name() }
 // ---- handshake telemetry: one JSON line per handshake on stdout + Prometheus counters on GET /metrics ----
 static METRICS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-fn bump(key: String) { if let Ok(mut m) = METRICS.lock() { *m.entry(key).or_insert(0) += 1; } }
+pub(crate) fn bump(key: String) { if let Ok(mut m) = METRICS.lock() { *m.entry(key).or_insert(0) += 1; } }
 
-fn log_handshake(peer: SocketAddr, proto: &str, group: &str, cipher: &str, kx: Kx) {
+pub(crate) fn log_handshake(peer: SocketAddr, proto: &str, group: &str, cipher: &str, kx: Kx) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     println!("{}", serde_json::json!({"ts": ts as u64, "event": "handshake", "peer": peer.to_string(), "proto": proto, "group": group, "cipher": cipher, "policy": profile_label(kx), "profile": profile_label(kx), "post_quantum": is_pq(group)}));
     bump(format!("unicomm_handshakes_total{{group=\"{}\",cipher=\"{}\",proto=\"{}\",policy=\"{}\",pq=\"{}\"}}", esc(group), esc(cipher), esc(proto), profile_label(kx), is_pq(group)));
 }
 
-fn log_refused(peer: SocketAddr, proto: &str, kx: Kx, err: &str) {
-    let reason = if err.contains("NoKxGroupsInCommon") || err.contains("no_pq_group") { "no_shared_group" }
+pub(crate) fn log_refused(peer: SocketAddr, proto: &str, kx: Kx, err: &str) {
+    let reason = if err.contains("NoCertificatesPresented") || err.contains("CertificateRequired") || err.contains("client certificate") { "client_cert_required" }
+        else if err.contains("NoKxGroupsInCommon") || err.contains("no_pq_group") { "no_shared_group" }
         else if err.contains("NoCipherSuitesInCommon") { "no_shared_cipher" }
         else if err.contains("NoSignatureSchemesInCommon") || err.contains("UnsupportedSignatureAlgorithm") { "no_shared_signature" }
         else if err.contains("ProtocolVersion") || err.contains("Tls12NotOffered") || err.contains("SupportedVersionsExtensionRequired") { "protocol_version" }
@@ -282,14 +283,29 @@ fn server_config(kx: Kx, alpn: &[&[u8]]) -> Result<rustls::ServerConfig> {
 /// The one TLS server policy (provider, versions, server cipher order) for every listener in this crate, with an
 /// optional explicit (cert chain PEM, key PEM) instead of the local dev PKI. The relay uses it for its shop leg.
 pub fn server_config_with(kx: Kx, alpn: &[&[u8]], cert_key: Option<(&str, &str)>) -> Result<rustls::ServerConfig> {
+    server_config_mtls(kx, alpn, cert_key, None)
+}
+
+/// Snapshot of the handshake/proxy counters (for the proxy's optional metrics route).
+pub(crate) fn metrics_snapshot() -> std::collections::BTreeMap<String, u64> { METRICS.lock().map(|m| m.clone()).unwrap_or_default() }
+
+/// Like server_config_with, and when client_ca (PEM file of CA certificates) is given, requires a client certificate
+/// signed by one of them (mTLS). Handshakes without a valid client certificate fail.
+pub fn server_config_mtls(kx: Kx, alpn: &[&[u8]], cert_key: Option<(&str, &str)>, client_ca: Option<&str>) -> Result<rustls::ServerConfig> {
     let (certs, key) = match cert_key {
         Some((c, k)) => (CertificateDer::pem_file_iter(c)?.collect::<Result<Vec<_>, _>>()?, PrivateKeyDer::from_pem_file(k)?),
         None => load_cert(kx)?,
     };
-    let mut cfg = rustls::ServerConfig::builder_with_provider(provider(kx))
-        .with_protocol_versions(tls_versions(kx))?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)?;
+    let builder = rustls::ServerConfig::builder_with_provider(provider(kx)).with_protocol_versions(tls_versions(kx))?;
+    let builder = match client_ca {
+        None => builder.with_no_client_auth(),
+        Some(f) => {
+            let mut roots = rustls::RootCertStore::empty();
+            for c in CertificateDer::pem_file_iter(f).map_err(|e| anyhow::anyhow!("cannot read client CA file {f}: {e}"))? { roots.add(c?)?; }
+            builder.with_client_cert_verifier(rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider(kx)).build()?)
+        }
+    };
+    let mut cfg = builder.with_single_cert(certs, key)?;
     cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
     cfg.ignore_client_order = true; // server order wins: AES-256-GCM first
     Ok(cfg)

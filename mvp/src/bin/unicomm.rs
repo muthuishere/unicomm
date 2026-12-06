@@ -51,6 +51,46 @@ enum Cmd {
         /// Extra certificate directories (always includes $UNICOMM_HOME or ~/.unicomm)
         #[arg(long, num_args = 1..)] dir: Vec<PathBuf>,
     },
+    /// Expose a plain-HTTP API (or any TCP service) over post-quantum TLS: TLS-terminating reverse proxy
+    Serve {
+        /// Address to listen on (TLS)
+        #[arg(long, default_value = "0.0.0.0:8443")] listen: String,
+        /// Plain upstream: http://127.0.0.1:8080 (with --tcp: host:port)
+        #[arg(long)] upstream: String,
+        /// hybrid | pq-required | cnsa2 (classical exists for legacy tests only)
+        #[arg(long, default_value = "hybrid")] policy: String,
+        /// Certificate chain PEM (default: the local dev PKI in --cert-dir)
+        #[arg(long, requires = "key")] cert: Option<PathBuf>,
+        #[arg(long, requires = "cert")] key: Option<PathBuf>,
+        /// Local dev PKI directory used when --cert is not given (created if missing; same layout as pq-mvp)
+        #[arg(long, default_value = "certs")] cert_dir: String,
+        /// mTLS: require a client certificate signed by a CA in this PEM file
+        #[arg(long)] client_ca: Option<PathBuf>,
+        /// Also listen for HTTP/3 (QUIC) on the same port number (UDP); not with --tcp or cnsa2
+        #[arg(long)] http3: bool,
+        /// TLS-terminate a raw TCP service instead of HTTP
+        #[arg(long)] tcp: bool,
+        /// Serve Prometheus counters at this path (e.g. /_unicomm/metrics); shadows an upstream route of the same path
+        #[arg(long)] metrics_path: Option<String>,
+    },
+    /// Local plain-HTTP (or raw TCP) proxy that reaches a remote API over post-quantum TLS
+    Connect {
+        /// Local plain listener; a legacy app calls http://this-address
+        #[arg(long, default_value = "127.0.0.1:9000")] listen: String,
+        /// Remote: https://api.example:8446 (with --tcp: host:port)
+        #[arg(long)] to: String,
+        /// hybrid | pq-required | cnsa2 | classical
+        #[arg(long, default_value = "hybrid")] policy: String,
+        /// Trust this CA PEM only (default: the OS trust store)
+        #[arg(long)] cacert: Option<PathBuf>,
+        /// mTLS client certificate chain + key
+        #[arg(long, requires = "key")] cert: Option<PathBuf>,
+        #[arg(long, requires = "cert")] key: Option<PathBuf>,
+        /// Name to verify the server certificate against (default: the host in --to)
+        #[arg(long)] server_name: Option<String>,
+        /// TLS-wrap a raw TCP stream (e.g. postgres) instead of HTTP
+        #[arg(long)] tcp: bool,
+    },
     /// ML-DSA-87 detached signatures for release artifacts
     Sign { #[command(subcommand)] op: SignOp },
 }
@@ -485,6 +525,19 @@ public key (base64):
         Cmd::Sign { op: SignOp::Pubkey } => { println!("{}", unicomm_core::signing::public_key()?); Ok(()) }
         Cmd::Sign { op: SignOp::Sign { file, out } } => { let p = unicomm_core::signing::sign(&file, out)?; println!("signed {} -> {} (ML-DSA-87)", file.display(), p.display()); Ok(()) }
         Cmd::Sign { op: SignOp::Verify { file, sig, pubkey } } => { unicomm_core::signing::verify(&file, sig, pubkey)?; println!("OK: {} signature valid (ML-DSA-87)", file.display()); Ok(()) }
+        Cmd::Serve { listen, upstream, policy, cert, key, cert_dir, client_ca, http3, tcp, metrics_path } => {
+            let policy = unicomm_core::Policy::parse(&policy).ok_or_else(|| anyhow!("unknown --policy {policy:?}: hybrid, pq-required, cnsa2"))?;
+            let p = |x: PathBuf| x.to_string_lossy().to_string();
+            let o = unicomm_core::proxy::ServeOpts { listen, upstream, policy, cert: cert.zip(key).map(|(c, k)| (p(c), p(k))), cert_dir: Some(cert_dir),
+                client_ca: client_ca.map(p), http3, tcp, metrics_path };
+            tokio::runtime::Runtime::new()?.block_on(unicomm_core::proxy::serve(o))
+        }
+        Cmd::Connect { listen, to, policy, cacert, cert, key, server_name, tcp } => {
+            let policy = unicomm_core::Policy::parse(&policy).ok_or_else(|| anyhow!("unknown --policy {policy:?}: hybrid, pq-required, cnsa2, classical"))?;
+            let p = |x: PathBuf| x.to_string_lossy().to_string();
+            let o = unicomm_core::proxy::ConnectOpts { listen, to, policy, cacert: cacert.map(p), client: cert.zip(key).map(|(c, k)| (p(c), p(k))), server_name, tcp };
+            tokio::runtime::Runtime::new()?.block_on(unicomm_core::proxy::connect(o))
+        }
         Cmd::Agent => { use std::io::Write; let _ = std::io::stdout().write_all(include_str!("../../skills/unicomm/SKILL.md").as_bytes()); Ok(()) }
     }
 }
