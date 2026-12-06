@@ -37,8 +37,8 @@ done
 
 if [ -f "$DIST/pqcurl-v$VERSION-linux-$N-static" ]; then
   echo "== static pqcurl on alpine:3 (no glibc) =="
-  docker run --rm --platform "linux/$ARCH" -v "$DIST:/dist:ro" -e "SITE=$SITE" alpine:3 sh -c '
-    apk add --no-cache ca-certificates >/dev/null; cp /dist/pqcurl-v*-linux-*-static /pq && chmod +x /pq
+  docker run --rm --platform "linux/$ARCH" -v "$DIST:/dist:ro" -e "SITE=$SITE" -e "STATIC=pqcurl-v$VERSION-linux-$N-static" alpine:3 sh -c '
+    apk add --no-cache ca-certificates >/dev/null; cp /dist/$STATIC /pq && chmod +x /pq
     /pq "$SITE" 2>&1 | grep -q "key_exchange=X25519MLKEM768" && echo "PASS static pqcurl key_exchange=X25519MLKEM768" || { echo "FAIL static pqcurl"; exit 1; }'
 fi
 

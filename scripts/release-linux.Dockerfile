@@ -36,8 +36,9 @@ WORKDIR /src/mvp
 COPY mvp/Cargo.toml mvp/Cargo.lock ./
 COPY mvp/src src
 COPY mvp/skills skills
-RUN RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --bin pqcurl \
- && strip --strip-unneeded target/release/pqcurl
+# explicit --target keeps proc-macros (host) out of the crt-static flags
+RUN T=$(rustc -vV | sed -n 's/^host: //p') && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --bin pqcurl --target $T \
+ && strip --strip-unneeded target/$T/release/pqcurl && cp target/$T/release/pqcurl /pqcurl-static
 
 FROM scratch AS static
-COPY --from=musl /src/mvp/target/release/pqcurl /pqcurl-static
+COPY --from=musl /pqcurl-static /pqcurl-static
