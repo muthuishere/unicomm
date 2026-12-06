@@ -20,7 +20,7 @@ mkdir -p "$DIST"
 stage() { # stage <dir> <bin-dir> <ext>
   d="$1"; rm -rf "$d"; mkdir -p "$d/include"
   cp "$2/unicomm$3" "$d/unicomm$3"   # ONE CLI: unicomm curl|server|cert|proxy|relay|update|check|cbom|pqc|sign|doctor|agent
-  cp "$ROOT/mvp/install/install.sh" "$ROOT/mvp/install/install.cmd" "$ROOT/mvp/install/install.ps1" "$d/"; chmod +x "$d/install.sh"
+  cp "$ROOT/mvp/install/install.sh" "$ROOT/mvp/install/install.cmd" "$d/"; chmod +x "$d/install.sh"
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/scripts/BINDINGS.txt" "$d/"; cp "$ROOT/mvp/include/unicomm.h" "$d/include/"
 }
 
@@ -51,9 +51,9 @@ if ! skipped windows; then
 fi
 
 echo "== installers (also published as standalone release assets) =="
-cp "$ROOT/mvp/install/install.sh" "$ROOT/mvp/install/install.cmd" "$ROOT/mvp/install/install.ps1" "$DIST/"
+cp "$ROOT/mvp/install/install.sh" "$ROOT/mvp/install/install.cmd" "$DIST/"
 echo "== SHA256SUMS =="
-(cd "$DIST" && rm -f SHA256SUMS SHA256SUMS.sig && for f in unicomm-v$VERSION-*.tar.gz unicomm-v$VERSION-*.zip unicomm-v$VERSION-*-static install.sh install.cmd install.ps1; do [ -f "$f" ] && shasum -a 256 "$f" >> SHA256SUMS; done; cat SHA256SUMS)
+(cd "$DIST" && rm -f SHA256SUMS SHA256SUMS.sig && for f in unicomm-v$VERSION-*.tar.gz unicomm-v$VERSION-*.zip unicomm-v$VERSION-*-static install.sh install.cmd; do [ -f "$f" ] && shasum -a 256 "$f" >> SHA256SUMS; done; cat SHA256SUMS)
 
 if [ "$SIGN" = 1 ]; then
   U="$ROOT/mvp/target/release/unicomm"; [ -x "$U" ] || U="$(command -v unicomm || true)"

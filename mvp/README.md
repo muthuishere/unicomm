@@ -48,7 +48,7 @@ Chrome, Edge and Safari read the OS store. It needs sudo (admin on Windows). Res
 Install (one of):
 ```sh
 install/install.sh [--setup]                # macOS / Linux
-install\install.cmd [-Setup]                # Windows cmd   (or: powershell install\install.ps1 -Setup)
+install\install.cmd [--setup]                # Windows cmd   
 ```
 `--setup` = `ca init` + `trust install` (sudo/UAC) + `cert issue localhost 127.0.0.1 ::1`. Uninstall: `install.sh --uninstall [--purge]`.
 
