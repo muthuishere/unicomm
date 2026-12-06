@@ -1,0 +1,20 @@
+// UniComm wire envelope, version 1. Hand-compiled in mvp/src/codec/fb.rs (flatc is not required).
+// Frame on the wire: u32 big-endian length, then one FlatBuffer of this table. file_identifier "UNCM" sits at bytes 4..8 of the buffer.
+namespace UniComm.Wire;
+enum Kind : byte { Request, Response, Event, Data, End, Error, Cancel }
+enum Codec : byte { Raw, FlatBuffers, Protobuf, Json, MessagePack, Cbor }
+table Message {
+  version: ushort = 1;
+  id: ulong;
+  correlation_id: ulong;
+  kind: Kind;
+  operation: string;
+  codec: Codec;
+  payload: [ubyte];
+}
+root_type Message;
+file_identifier "UNCM";
+
+// Schemaless generic wrap used by Codec::FlatBuffers for user payloads (file_identifier "UNCP"). It is a
+// second root, so flatc would need its own file; this crate builds and verifies it by hand.
+//   table Wrapped { payload: [ubyte]; }
