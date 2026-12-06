@@ -21,7 +21,20 @@ pub struct FileCfg {
     /// true, or a rate 0..1 of calls hit by chaos
     pub chaos: Option<Value>,
     pub admin: Option<String>,
+    /// auto-bind GetX/ListX/CreateX/UpdateX/DeleteX to in-memory tables
+    pub crud: Option<bool>,
+    pub tables: BTreeMap<String, TableCfg>,
+    pub bindings: BTreeMap<String, BindingCfg>,
+    pub state_file: Option<String>,
 }
+
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TableCfg { pub message: String, pub id_field: Option<String>, pub id_strategy: Option<String>, pub id_prefix: Option<String>, pub seed: Vec<Value> }
+
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct BindingCfg { pub table: String, pub action: String }
 
 #[derive(Deserialize, Default, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
@@ -115,7 +128,7 @@ pub struct MethodPlan {
 }
 
 #[derive(Debug)]
-pub struct Snapshot { pub defaults: Resolved, pub methods: HashMap<String, MethodPlan>, pub forward_headers: Vec<String>, pub raw: Value }
+pub struct Snapshot { pub defaults: Resolved, pub methods: HashMap<String, MethodPlan>, pub forward_headers: Vec<String>, pub raw: Value, pub tables: BTreeMap<String, TableCfg>, pub binds: HashMap<String, super::crud::Bind> }
 
 pub fn norm_method(k: &str) -> String {
     let k = k.trim_start_matches('/');
@@ -123,7 +136,7 @@ pub fn norm_method(k: &str) -> String {
 }
 
 pub const CODE_NAMES: [&str; 17] = ["OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED"];
-pub fn code_name(c: i32) -> &'static str { CODE_NAMES.get(c as usize).copied().unwrap_or("UNKNOWN") }
+pub fn code_name(c: i32) -> &'static str { if c == super::RESET_CODE { return "RESET"; } CODE_NAMES.get(c as usize).copied().unwrap_or("UNKNOWN") }
 pub fn parse_code(v: &Value) -> Result<i32> {
     match v {
         Value::Number(n) => { let c = n.as_i64().unwrap_or(-1); if (0..=16).contains(&c) { Ok(c as i32) } else { bail!("grpc status code {n} out of range 0..16") } }
@@ -158,7 +171,7 @@ fn outcome(m: &prost_reflect::MethodDescriptor, resp: &Option<Value>, err: &Opti
     }
 }
 
-fn parse_cond(v: &Value) -> Result<Cond> {
+pub fn parse_cond(v: &Value) -> Result<Cond> {
     if let Some(o) = v.as_object() { if let Some(r) = o.get("regex") { return Ok(Cond::Re(regex::Regex::new(r.as_str().ok_or_else(|| anyhow!("regex must be a string"))?).map_err(|e| anyhow!("bad regex: {e}"))?)); } }
     Ok(Cond::Eq(v.clone()))
 }
@@ -208,7 +221,8 @@ pub fn compile(cfg: &FileCfg, pool: &DescriptorPool, http_base: bool, raw: Value
         }
         methods.insert(path, p);
     }
-    Ok(Snapshot { defaults, methods, forward_headers: cfg.forward_headers.clone(), raw })
+    let (tables, binds) = super::crud::plan(cfg, pool, &methods)?;
+    Ok(Snapshot { defaults, methods, forward_headers: cfg.forward_headers.clone(), raw, tables, binds })
 }
 
 /// A sequence entry is {"error": {...}}, {"response": {...}}, or a bare response object.

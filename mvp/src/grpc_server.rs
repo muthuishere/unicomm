@@ -23,6 +23,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 mod admin;
 mod config;
+mod crud;
 mod fake;
 mod http_backend;
 mod record;
@@ -165,7 +166,15 @@ fn log_call(log: &mut Option<CallLog>, s: &Status) {
     }
 }
 
-enum BodyState { Streaming, Final(Option<HeaderMap>), Done }
+enum BodyState { Streaming, Final(Option<HeaderMap>), Reset, Done }
+
+/// Marker status: the handler wants the stream reset (RST_STREAM), not a grpc-status. Never sent on the wire.
+pub const RESET_CODE: i32 = -7;
+/// Body error that makes hyper reset the h2 stream.
+#[derive(Debug)]
+pub struct BodyErr;
+impl std::fmt::Display for BodyErr { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "stream reset") } }
+impl std::error::Error for BodyErr {}
 
 /// Response body: length-prefixed data frames from a message stream, then the grpc-status trailers.
 pub struct GrpcBody {
@@ -175,20 +184,45 @@ pub struct GrpcBody {
     max_send: usize,
     _guard: Option<DropGuard>,
     log: Option<CallLog>,
+    /// gRPC-Web: Some(text) = trailers go in the body as a 0x80 frame; text = base64
+    web: Option<bool>,
+    wbuf: BytesMut,
 }
 impl GrpcBody {
-    fn empty() -> GrpcBody { GrpcBody { state: BodyState::Done, stream: stream::empty().boxed(), deadline: None, max_send: 0, _guard: None, log: None } }
+    fn web_flush(&mut self, frame: Bytes, last: bool) -> Bytes {
+        if self.web != Some(true) { return frame; }
+        use base64::Engine as _;
+        self.wbuf.extend_from_slice(&frame);
+        let n = if last { self.wbuf.len() } else { self.wbuf.len() / 3 * 3 };
+        Bytes::from(base64::engine::general_purpose::STANDARD.encode(self.wbuf.split_to(n)))
+    }
+    fn empty() -> GrpcBody { GrpcBody { state: BodyState::Done, stream: stream::empty().boxed(), deadline: None, max_send: 0, _guard: None, log: None, web: None, wbuf: BytesMut::new() } }
 }
 impl Drop for GrpcBody { fn drop(&mut self) { log_call(&mut self.log, &Status::new(code::CANCELLED, "client went away")); } }
 impl Body for GrpcBody {
     type Data = Bytes;
-    type Error = Infallible;
-    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    type Error = BodyErr;
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BodyErr>>> {
         let me = self.get_mut();
         loop {
             match &mut me.state {
                 BodyState::Done => return Poll::Ready(None),
-                BodyState::Final(t) => { let t = t.take(); me.state = BodyState::Done; return Poll::Ready(t.map(|h| Ok(Frame::trailers(h)))); }
+                BodyState::Reset => { me.state = BodyState::Done; return Poll::Ready(Some(Err(BodyErr))); }
+                BodyState::Final(t) => {
+                    let t = t.take();
+                    me.state = BodyState::Done;
+                    if me.web.is_some() {
+                        let mut f = BytesMut::new();
+                        if let Some(h) = t {
+                            let mut txt = String::new();
+                            for (k, v) in h.iter() { txt.push_str(&format!("{}: {}\r\n", k, v.to_str().unwrap_or(""))); }
+                            f.put_u8(0x80); f.put_u32(txt.len() as u32); f.extend_from_slice(txt.as_bytes());
+                        }
+                        let out = me.web_flush(f.freeze(), true);
+                        return if out.is_empty() { Poll::Ready(None) } else { Poll::Ready(Some(Ok(Frame::data(out)))) };
+                    }
+                    return Poll::Ready(t.map(|h| Ok(Frame::trailers(h))));
+                }
                 BodyState::Streaming => {
                     let end = |me: &mut GrpcBody, s: Status| { let mut h = HeaderMap::new(); log_call(&mut me.log, &s); status_headers(&mut h, &s); me.state = BodyState::Final(Some(h)); me.stream = stream::empty().boxed(); };
                     if let Some(d) = me.deadline.as_mut() {
@@ -198,8 +232,11 @@ impl Body for GrpcBody {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Some(Ok(b))) => {
                             if b.len() > me.max_send { end(me, Status::new(code::RESOURCE_EXHAUSTED, format!("response message of {} bytes exceeds the {} byte limit", b.len(), me.max_send))); continue; }
-                            return Poll::Ready(Some(Ok(Frame::data(frame_msg(&b)))));
+                            let f = frame_msg(&b);
+                            if me.web.is_some() { let o = me.web_flush(f, false); if o.is_empty() { continue; } return Poll::Ready(Some(Ok(Frame::data(o)))); }
+                            return Poll::Ready(Some(Ok(Frame::data(f))));
                         }
+                        Poll::Ready(Some(Err(s))) if s.code == RESET_CODE => { log_call(&mut me.log, &Status::new(code::UNAVAILABLE, "stream reset")); me.state = BodyState::Reset; me.stream = stream::empty().boxed(); }
                         Poll::Ready(Some(Err(s))) => end(me, s),
                         Poll::Ready(None) => end(me, Status::new(code::OK, "")),
                     }
@@ -210,7 +247,33 @@ impl Body for GrpcBody {
     fn is_end_stream(&self) -> bool { matches!(self.state, BodyState::Done) }
 }
 
+fn web_wrap(resp: Response<GrpcBody>, text: bool) -> Response<GrpcBody> {
+    let (mut p, mut b) = resp.into_parts();
+    if p.status != StatusCode::OK { return Response::from_parts(p, b); }
+    p.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if text { "application/grpc-web-text+proto" } else { "application/grpc-web+proto" }));
+    if matches!(b.state, BodyState::Done) && p.headers.contains_key("grpc-status") {
+        let mut h = HeaderMap::new();
+        for n in ["grpc-status", "grpc-message"] { if let Some(v) = p.headers.remove(n) { h.insert(HeaderName::from_static(n), v); } }
+        b.state = BodyState::Final(Some(h));
+    }
+    b.web = Some(text);
+    Response::from_parts(p, b)
+}
+
+fn cors_headers(r: &mut Response<GrpcBody>, origin: Option<HeaderValue>) {
+    let h = r.headers_mut();
+    match origin { Some(o) => { h.insert("access-control-allow-origin", o); h.insert(header::VARY, HeaderValue::from_static("origin")); } None => { h.insert("access-control-allow-origin", HeaderValue::from_static("*")); } }
+    h.insert("access-control-expose-headers", HeaderValue::from_static("grpc-status, grpc-message, grpc-status-details-bin, grpc-encoding, grpc-accept-encoding, content-type"));
+}
+
 fn trailers_only(s: &Status, mut log: Option<CallLog>) -> Response<GrpcBody> {
+    if s.code == RESET_CODE {
+        log_call(&mut log, &Status::new(code::UNAVAILABLE, "stream reset"));
+        let mut b = GrpcBody::empty(); b.state = BodyState::Reset;
+        let mut r = Response::new(b);
+        r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/grpc"));
+        return r;
+    }
     log_call(&mut log, s);
     let mut r = Response::new(GrpcBody::empty());
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/grpc"));
@@ -235,6 +298,7 @@ pub struct GrpcServer {
     pool: Option<prost_reflect::DescriptorPool>,
     fallback: Option<HandlerFn>,
     log_calls: bool,
+    cors: bool,
 }
 
 pub struct GrpcServerBuilder {
@@ -242,7 +306,7 @@ pub struct GrpcServerBuilder {
     descriptors: Vec<Bytes>,
     max_recv: usize, max_send: usize, max_streams: u32, max_conn_bytes: u64,
     echo: bool, health: bool, reflection: bool,
-    fallback: Option<HandlerFn>, log_calls: bool,
+    fallback: Option<HandlerFn>, log_calls: bool, cors: bool,
 }
 
 impl GrpcServer { pub fn builder() -> GrpcServerBuilder { GrpcServerBuilder::new() } }
@@ -256,7 +320,7 @@ fn one_msg(inb: &mut MsgStream) -> BoxFuture<'_, Result<Bytes, Status>> {
 
 impl GrpcServerBuilder {
     fn new() -> Self {
-        GrpcServerBuilder { methods: HashMap::new(), descriptors: vec![], max_recv: 16 << 20, max_send: 16 << 20, max_streams: 128, max_conn_bytes: 0, echo: false, health: false, reflection: false, fallback: None, log_calls: false }
+        GrpcServerBuilder { methods: HashMap::new(), descriptors: vec![], max_recv: 16 << 20, max_send: 16 << 20, max_streams: 128, max_conn_bytes: 0, echo: false, health: false, reflection: false, fallback: None, log_calls: false, cors: false }
     }
     fn add(mut self, path: &str, kind: Kind, f: HandlerFn) -> Self {
         let p = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
@@ -297,6 +361,8 @@ impl GrpcServerBuilder {
     pub fn max_connection_bytes(mut self, n: u64) -> Self { self.max_conn_bytes = n; self }
     /// Print one JSON line per call (method, key exchange, grpc-status, ms).
     pub fn log_calls(mut self, on: bool) -> Self { self.log_calls = on; self }
+    /// Permissive CORS (preflight, allow-origin, exposed grpc-status headers) for browser gRPC-Web clients.
+    pub fn cors(mut self, on: bool) -> Self { self.cors = on; self }
     pub fn with_echo(mut self) -> Self { self.echo = true; self }
     pub fn with_health(mut self) -> Self { self.health = true; self }
     pub fn with_reflection(mut self) -> Self { self.reflection = true; self }
@@ -323,7 +389,7 @@ impl GrpcServerBuilder {
             names.sort(); names.dedup();
             self = builtin_reflection(self, names, pool.clone().ok_or_else(|| anyhow!("reflection needs descriptors"))?);
         }
-        Ok(Arc::new(GrpcServer { methods: self.methods, max_recv: self.max_recv, max_send: self.max_send, max_streams: self.max_streams, max_conn_bytes: self.max_conn_bytes, pool, fallback: self.fallback, log_calls: self.log_calls }))
+        Ok(Arc::new(GrpcServer { methods: self.methods, max_recv: self.max_recv, max_send: self.max_send, max_streams: self.max_streams, max_conn_bytes: self.max_conn_bytes, pool, fallback: self.fallback, log_calls: self.log_calls, cors: self.cors }))
     }
 }
 
@@ -340,6 +406,42 @@ impl GrpcServer {
 
     /// Serves one gRPC call (headers + body of a hyper/axum h2 request). Mount point for other servers.
     pub async fn handle<B>(&self, req: Request<B>, info: ConnInfo, budget: Arc<ConnBudget>) -> Response<GrpcBody>
+    where B: Body<Data = Bytes> + Send + 'static, B::Error: std::fmt::Display {
+        let origin = req.headers().get(header::ORIGIN).cloned();
+        let ct = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        if self.cors && req.method() == Method::OPTIONS {
+            let mut r = Response::new(GrpcBody::empty());
+            *r.status_mut() = StatusCode::NO_CONTENT;
+            let h = r.headers_mut();
+            h.insert("access-control-allow-methods", HeaderValue::from_static("POST, OPTIONS"));
+            let ah = req.headers().get("access-control-request-headers").cloned().unwrap_or(HeaderValue::from_static("content-type, x-grpc-web, x-user-agent, grpc-timeout, authorization, x-token"));
+            h.insert("access-control-allow-headers", ah);
+            h.insert("access-control-max-age", HeaderValue::from_static("86400"));
+            cors_headers(&mut r, origin);
+            return r;
+        }
+        let mut r = if ct.starts_with("application/grpc-web") { self.handle_web(req, info, budget, ct.starts_with("application/grpc-web-text")).await } else { self.handle_grpc(req, info, budget).await };
+        if self.cors { cors_headers(&mut r, origin); }
+        r
+    }
+
+    /// gRPC-Web: same handlers, trailers delivered in the body as a 0x80 frame; grpc-web-text is base64 both ways.
+    async fn handle_web<B>(&self, req: Request<B>, info: ConnInfo, budget: Arc<ConnBudget>, text: bool) -> Response<GrpcBody>
+    where B: Body<Data = Bytes> + Send + 'static, B::Error: std::fmt::Display {
+        let (mut parts, body) = req.into_parts();
+        let bad = |m: &str| web_wrap(trailers_only(&Status::new(code::INVALID_ARGUMENT, m.to_string()), None), text);
+        let raw = match body.collect().await { Ok(c) => c.to_bytes(), Err(e) => return bad(&format!("request body: {e}")) };
+        let data = if text {
+            use base64::Engine as _;
+            let clean: Vec<u8> = raw.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+            match base64::engine::general_purpose::STANDARD.decode(&clean) { Ok(d) => Bytes::from(d), Err(_) => return bad("grpc-web-text body is not valid base64") }
+        } else { raw };
+        parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/grpc"));
+        let resp = self.handle_grpc(Request::from_parts(parts, http_body_util::Full::new(data)), info, budget).await;
+        web_wrap(resp, text)
+    }
+
+    async fn handle_grpc<B>(&self, req: Request<B>, info: ConnInfo, budget: Arc<ConnBudget>) -> Response<GrpcBody>
     where B: Body<Data = Bytes> + Send + 'static, B::Error: std::fmt::Display {
         bump("unicomm_grpc_requests_total{}".into());
         let (parts, body) = req.into_parts();
@@ -374,7 +476,7 @@ impl GrpcServer {
         match res {
             Err(s) => trailers_only(&s, log),
             Ok(stream) => {
-                let mut r = Response::new(GrpcBody { state: BodyState::Streaming, stream, deadline: deadline.map(|d| Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(d)))), max_send: self.max_send, _guard: Some(guard), log });
+                let mut r = Response::new(GrpcBody { state: BodyState::Streaming, stream, deadline: deadline.map(|d| Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(d)))), max_send: self.max_send, _guard: Some(guard), log, web: None, wbuf: BytesMut::new() });
                 r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/grpc"));
                 r.headers_mut().insert(HeaderName::from_static("grpc-accept-encoding"), HeaderValue::from_static("identity"));
                 r
@@ -812,6 +914,9 @@ const USAGE: &str = "unicomm grpc serve: gRPC server over post-quantum TLS (ALPN
   --record DIR           store every call forwarded to a backend as JSON, plus DIR/unicomm-grpc.json to edit
   --replay DIR           serve recorded calls (same method + request); others fall back
   --admin ADDR           read-only JSON admin: /health /methods /calls /config /connections, POST /reset (plain on loopback, else TLS; --admin-tls forces TLS)
+  --crud                 stateful CRUD: bind GetX/ListX/CreateX/UpdateX/DeleteX to in-memory tables (see tables and bindings in the config)
+  --state-file FILE      persist CRUD tables to FILE after every change, load it at start
+  --cors                 permissive CORS (preflight, exposed grpc-status headers) for gRPC-Web in a browser
   --no-log               do not print one JSON line per call
   --listen ADDR          default 127.0.0.1:50051
   --policy NAME          hybrid (default), pq-required, cnsa2, classical
@@ -830,6 +935,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     let (mut cert, mut key) = (None, None);
     let (mut echo, mut descs, mut mocks, mut backend, mut backend_ca, mut log) = (false, Vec::<String>::new(), serde_json::Map::new(), None::<String>, None::<String>, true);
     let mut sim = SimOpts::default();
+    let mut cors = false;
     let (mut listen_set, mut policy_set) = (false, false);
     let mut add_mock = |text: &str| -> Result<()> { match serde_json::from_str::<serde_json::Value>(text)? { serde_json::Value::Object(m) => { mocks.extend(m); Ok(()) } _ => bail!("mock JSON must be an object") } };
     let mut it = args.into_iter().peekable();
@@ -841,6 +947,9 @@ pub async fn run(args: Vec<String>) -> Result<()> {
             "-h" | "--help" => { println!("{USAGE}"); return Ok(()); }
             "--listen" => { o.listen = val("--listen")?; listen_set = true; }
             "--policy" => { let p = val("--policy")?; o.policy = Policy::parse(&p).ok_or_else(|| anyhow!("unknown --policy {p:?}: hybrid, pq-required, cnsa2, classical"))?; policy_set = true; }
+            "--cors" => cors = true,
+            "--crud" => sim.crud = true,
+            "--state-file" => sim.state_file = Some(val("--state-file")?),
             "--config" => sim.config_path = Some(val("--config")?),
             "--watch" => sim.no_watch = false,
             "--no-watch" => sim.no_watch = true,
@@ -889,6 +998,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     if !mocks.is_empty() && !use_sim { bail!("--mock needs --desc"); }
     let mut b = GrpcServer::builder().with_health().max_message_size(max_msg).max_concurrent_streams(max_streams).max_connection_bytes(max_conn).log_calls(log);
     if echo { b = b.with_builtin(); }
+    b = b.cors(cors);
     if use_sim {
         let (cfg, _) = sim::effective(&sim)?;
         if !listen_set { if let Some(l) = &cfg.listen { o.listen = l.clone(); } }
