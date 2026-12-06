@@ -1,0 +1,13 @@
+Native library for the language bindings (Go, Python, TypeScript, C#, Java)
+=========================================================================
+This archive ships the UniComm core as a shared library next to the binaries:
+  Linux: libunicomm_core.so    macOS: libunicomm_core.dylib    Windows: unicomm_core.dll
+and the C header in include/unicomm.h (C ABI v2).
+
+Every binding loads it in the same order: $UNICOMM_LIB (full path), then next to the package/executable, then the
+nearest target/release or mvp/target/release walking up from the working directory.
+  Go          purego (no cgo)            Python  ctypes
+  TypeScript  node ffi (see its README)  C#      P/Invoke via NativeLibrary resolver (name "unicomm_core")
+  Java        FFM SymbolLookup (Java 22+)
+Quick use:  export UNICOMM_LIB=/path/to/this/dir/libunicomm_core.so   (.dylib / .dll on macOS / Windows)
+Prototype, not audited. See mvp/bindings/README.md in the source repo for each binding's API.

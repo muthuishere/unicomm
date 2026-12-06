@@ -15,3 +15,4 @@ mvp/certs/
 # private, never published
 private/
 mvp/deploy/site/media/
+dist/

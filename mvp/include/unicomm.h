@@ -16,7 +16,7 @@ extern "C" {
 int32_t uni_abi_version(void);
 /* Free a string returned by the library. */
 void uni_string_free(char *p);
-/* JSON: {"abi":2,"version":"0.3.0","policies":["hybrid","pq-required","cnsa2","classical"],"default_policy":"hybrid",
+/* JSON: {"abi":2,"version":"0.1.1","policies":["hybrid","pq-required","cnsa2","classical"],"default_policy":"hybrid",
           "profiles":[same as policies],"key_exchange":{"hybrid":"X25519MLKEM768,X25519,secp256r1,secp384r1",
           "pq-required":"X25519MLKEM768","cnsa2":"MLKEM1024","classical":"X25519,secp256r1,secp384r1"}}. Free with uni_string_free. */
 char *uni_version_json(void);
