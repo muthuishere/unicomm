@@ -34,8 +34,22 @@ fn wants_html(h: &axum::http::HeaderMap) -> bool {
     public() && h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).map_or(false, |a| a.contains("text/html"))
 }
 const SITE_HTML: &str = include_str!("site.html");
+const PQ_HTML: &str = include_str!("pq.html");
+// pq.<domain> serves the checker-first landing page; Host (h1) or :authority (h2/h3) decides.
+fn is_pq_host(h: &axum::http::HeaderMap, u: &axum::http::Uri) -> bool {
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string).or_else(|| u.host().map(str::to_string)).unwrap_or_default();
+    host.to_ascii_lowercase().starts_with("pq.")
+}
 static MEDIA_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 const MAX_XFER: u64 = 100 * 1024 * 1024; // cap for /download and /upload
+// Big transfers (the only bandwidth-heavy writes/reads): 6 per minute per address and 4 in flight globally; excess is a jail strike.
+static XFER_LIMIT: std::sync::LazyLock<crate::check::RateLimiter> = std::sync::LazyLock::new(|| crate::check::RateLimiter::new(6, std::time::Duration::from_secs(60)));
+static XFER_SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)));
+fn xfer_admit(peer: &Option<Extension<PeerIp>>) -> Result<tokio::sync::OwnedSemaphorePermit, axum::response::Response> {
+    let ip = peer.as_ref().map(|p| p.0.0).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+    if !XFER_LIMIT.allow(ip) { jail_strike(ip, 2); return Err((axum::http::StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "30")], "big transfers are limited to 6 per minute per address").into_response()); }
+    XFER_SLOTS.clone().try_acquire_owned().map_err(|_| (axum::http::StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "5")], "4 big transfers are already running; try again in a few seconds").into_response())
+}
 
 // ---- streaming and media routes (every listener, every protocol incl. HTTP/3) ----
 fn conn_json(c: &ConnInfo) -> serde_json::Value {
@@ -71,27 +85,29 @@ async fn chunked(Extension(c): Extension<ConnInfo>) -> impl IntoResponse {
         Some((Ok::<_, std::convert::Infallible>(Bytes::from(format!("{v}
 "))), n + 1))
     }});
-    (stream_headers("application/x-ndjson"), axum::body::Body::from_stream(s))
+    (stream_headers("application/x-ndjson"), axum::body::Body::from_stream(s)).into_response()
 }
 static ZEROS: [u8; 65536] = [0; 65536];
-async fn download(axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> impl IntoResponse {
+async fn download(axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>, peer: Option<Extension<PeerIp>>) -> axum::response::Response {
+    let permit = match xfer_admit(&peer) { Ok(p) => p, Err(r) => return r };
     let total = q.get("bytes").and_then(|b| b.parse::<u64>().ok()).unwrap_or(10 * 1024 * 1024).min(MAX_XFER);
-    let s = futures_util::stream::unfold(total, |left| async move {
+    let s = futures_util::stream::unfold((total, permit), |(left, permit)| async move {
         if left == 0 { return None; }
         let n = left.min(ZEROS.len() as u64);
-        Some((Ok::<_, std::convert::Infallible>(Bytes::from_static(&ZEROS[..n as usize])), left - n))
+        Some((Ok::<_, std::convert::Infallible>(Bytes::from_static(&ZEROS[..n as usize])), (left - n, permit)))
     });
     let mut h = stream_headers("application/octet-stream").to_vec();
     h.push((header::CONTENT_LENGTH, total.to_string()));
-    (axum::http::HeaderMap::from_iter(h.into_iter().map(|(k, v)| (k, HeaderValue::from_str(&v).unwrap()))), axum::body::Body::from_stream(s))
+    (axum::http::HeaderMap::from_iter(h.into_iter().map(|(k, v)| (k, HeaderValue::from_str(&v).unwrap()))), axum::body::Body::from_stream(s)).into_response()
 }
-async fn upload(Extension(c): Extension<ConnInfo>, body: axum::body::Body) -> impl IntoResponse {
+async fn upload(Extension(c): Extension<ConnInfo>, peer: Option<Extension<PeerIp>>, body: axum::body::Body) -> axum::response::Response {
     use futures_util::StreamExt;
+    let _permit = match xfer_admit(&peer) { Ok(p) => p, Err(r) => return r };
     let t = std::time::Instant::now();
     let (mut n, mut s) = (0u64, body.into_data_stream());
     while let Some(Ok(chunk)) = s.next().await { n += chunk.len() as u64; if n > MAX_XFER { break; } }
     let mut v = conn_json(&c); v["bytes"] = n.into(); v["ms"] = (t.elapsed().as_millis() as u64).into();
-    (stream_headers("application/json"), v.to_string())
+    (stream_headers("application/json"), v.to_string()).into_response()
 }
 /// Media files from --media-dir with HTTP Range (video seek, progressive download, HLS segments).
 async fn media(axum::extract::Path(name): axum::extract::Path<String>, h: axum::http::HeaderMap) -> axum::response::Response {
@@ -112,7 +128,10 @@ async fn media(axum::extract::Path(name): axum::extract::Path<String>, h: axum::
 // ---- rooms: a WebSocket fan-out hub for live chat and WebRTC signaling (/room/{name}) ----
 static ROOMS: std::sync::Mutex<std::collections::BTreeMap<String, tokio::sync::broadcast::Sender<(u64, String)>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSocketUpgrade, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+static ROOM_IP: std::sync::LazyLock<crate::check::RateLimiter> = std::sync::LazyLock::new(|| crate::check::RateLimiter::new(20, std::time::Duration::from_secs(60)));
+async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSocketUpgrade, peer: Option<Extension<PeerIp>>, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+    let pip = peer.map(|p| p.0.0);
+    if let Some(ip) = pip { if !ROOM_IP.allow(ip) { jail_strike(ip, 2); return (axum::http::StatusCode::TOO_MANY_REQUESTS, "too many room connections from this address (20 per minute)").into_response(); } }
     let ok = !name.is_empty() && name.len() <= 40 && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
     if !ok { return axum::http::StatusCode::BAD_REQUEST.into_response(); }
     let tx = { let mut m = ROOMS.lock().unwrap(); if m.len() > 500 { m.retain(|_, t| t.receiver_count() > 0); }
@@ -124,10 +143,19 @@ async fn room(axum::extract::Path(name): axum::extract::Path<String>, up: WebSoc
         let hello = serde_json::json!({"type": "welcome", "id": id, "peers": tx.receiver_count() - 1, "key_exchange": c.group, "post_quantum": c.pq, "protocol": "WebSocket over TLS"});
         if s.send(Message::Text(hello.to_string().into())).await.is_err() { return; }
         let _ = tx.send((id, serde_json::json!({"type": "join", "from": id, "key_exchange": c.group, "post_quantum": c.pq}).to_string()));
+        // every room connection closes by itself after 5 minutes (public demo; keeps rooms and sockets from piling up)
+        let deadline = tokio::time::sleep(std::time::Duration::from_secs(300));
+        tokio::pin!(deadline);
+        let (mut msg_t, mut msg_n) = (std::time::Instant::now(), 0u32);
         loop {
             tokio::select! {
+                _ = &mut deadline => { let _ = s.send(Message::Text(serde_json::json!({"type": "expired", "reason": "rooms close after 5 minutes"}).to_string().into())).await; break }
                 m = s.recv() => match m {
                     Some(Ok(Message::Text(t))) => {
+                        // at most 30 messages per 10 s per connection; more closes the socket and is a jail strike
+                        if msg_t.elapsed() > std::time::Duration::from_secs(10) { msg_t = std::time::Instant::now(); msg_n = 0; }
+                        msg_n += 1;
+                        if msg_n > 30 { if let Some(ip) = pip { jail_strike(ip, 3); } break; }
                         // stamp the sender; the payload stays the client's JSON
                         let v = serde_json::from_str::<serde_json::Value>(&t).unwrap_or(serde_json::json!({"type": "text", "text": t.to_string()}));
                         let _ = tx.send((id, serde_json::json!({"from": id, "key_exchange": c.group, "post_quantum": c.pq, "msg": v}).to_string()));
@@ -242,8 +270,10 @@ async fn pg_info() -> impl IntoResponse {
         "signature": {"alg": "ml-dsa-87", "public_key": b64(&k.sig_pk), "public_key_bytes": k.sig_pk.len(), "signed_prefix": String::from_utf8_lossy(&PG_SIGN_PREFIX[..PG_SIGN_PREFIX.len() - 1])},
         "limits": {"text_bytes": PG_MAX_TEXT, "sign_bytes": 4096, "calls_per_second": 20}}).to_string())
 }
-async fn pg_op(axum::extract::Path(op): axum::extract::Path<String>, body: Bytes) -> axum::response::Response {
+static PG_IP: std::sync::LazyLock<crate::check::RateLimiter> = std::sync::LazyLock::new(|| crate::check::RateLimiter::new(60, std::time::Duration::from_secs(60)));
+async fn pg_op(axum::extract::Path(op): axum::extract::Path<String>, peer: Option<Extension<PeerIp>>, body: Bytes) -> axum::response::Response {
     use axum::http::StatusCode;
+    if let Some(Extension(PeerIp(ip))) = peer { if !PG_IP.allow(ip) { jail_strike(ip, 2); return (StatusCode::TOO_MANY_REQUESTS, pg_headers(), serde_json::json!({"ok": false, "error_code": "RATE_LIMIT", "error": "playground is limited to 60 calls per minute per address"}).to_string()).into_response(); } }
     let reply = |code: StatusCode, v: serde_json::Value| (code, pg_headers(), v.to_string()).into_response();
     if !pg_allow() { return reply(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({"ok": false, "error_code": "RATE_LIMIT", "error": "playground is limited to 20 calls per second", "hint": "wait a second"})); }
     let v: serde_json::Value = match serde_json::from_slice(&body) { Ok(v) => v, Err(e) => return reply(StatusCode::BAD_REQUEST, pqc::PqcError::bad(format!("body is not valid JSON: {e}"), "").to_json()) };
@@ -263,8 +293,53 @@ fn app_router() -> Router {
         .route("/upload", axum::routing::post(upload)).route("/media/{name}", get(media)).route("/metrics", get(metrics))
         .route("/room/{name}", get(room)).route("/site.json", get(site_info));
     let r = playground_routes(r);
-    if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
-    else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) }
+    let r = if public() { r.route("/ca.pem", get(ca_pem)).route("/api/check", get(web_check)).route("/api/request", axum::routing::post(web_request)).route("/api/cbom", get(web_cbom)).route("/api/compare", get(web_compare)) }
+    else { r.route("/ui", get(ui)).route("/api/cases", get(api_cases)).route("/api/run/{id}", get(api_run)).route("/api/custom", get(api_custom)) };
+    if public() { r.layer(axum::middleware::from_fn(jail_gate)) } else { r }
+}
+// ---- jail (public mode): repeat abusers get 401 for a while. In memory only; counts strikes per IP, never stores anything else. ----
+// Strikes: 429 from a tool route = 2, 404 or a refused (400) tool request = 1. 10 strikes in 10 minutes = banned 30 minutes
+// (401, Retry-After). Loopback is never jailed. Table is capped so a flood of addresses cannot grow it without bound.
+struct JailEntry { since: std::time::Instant, strikes: u32, banned_until: Option<std::time::Instant> }
+static JAIL: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, JailEntry>>> = std::sync::LazyLock::new(Default::default);
+const JAIL_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+const JAIL_BAN: std::time::Duration = std::time::Duration::from_secs(1800);
+const JAIL_LIMIT: u32 = 10;
+fn jail_strike(ip: std::net::IpAddr, weight: u32) {
+    if ip.is_loopback() { return; }
+    let now = std::time::Instant::now();
+    let Ok(mut m) = JAIL.lock() else { return };
+    if m.len() > 20_000 { m.retain(|_, e| e.banned_until.is_some_and(|u| u > now) || now.duration_since(e.since) < JAIL_WINDOW); if m.len() > 20_000 { return; } }
+    let e = m.entry(ip).or_insert(JailEntry { since: now, strikes: 0, banned_until: None });
+    if now.duration_since(e.since) >= JAIL_WINDOW { e.since = now; e.strikes = 0; }
+    e.strikes += weight;
+    if e.strikes >= JAIL_LIMIT && e.banned_until.is_none_or(|u| u <= now) { e.banned_until = Some(now + JAIL_BAN); e.strikes = 0; bump("jail_bans".to_string()); println!("{}", serde_json::json!({"event": "jail_ban", "peer": ip.to_string(), "seconds": JAIL_BAN.as_secs()})); }
+}
+fn jail_left(ip: std::net::IpAddr) -> Option<u64> {
+    let now = std::time::Instant::now();
+    let m = JAIL.lock().ok()?;
+    m.get(&ip).and_then(|e| e.banned_until).and_then(|u| u.checked_duration_since(now)).map(|d| d.as_secs() + 1)
+}
+async fn jail_gate(peer: Option<Extension<PeerIp>>, req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let ip = peer.map(|p| p.0.0);
+    if let Some(ip) = ip {
+        if let Some(left) = jail_left(ip) {
+            bump("jail_refused".to_string());
+            let mut r = web_err(http::StatusCode::UNAUTHORIZED, "JAILED", "too many bad requests from this address; try again later");
+            if let Ok(v) = left.to_string().parse() { r.headers_mut().insert(header::RETRY_AFTER, v); }
+            return r;
+        }
+    }
+    let is_api = req.uri().path().starts_with("/api/");
+    let resp = next.run(req).await;
+    if let Some(ip) = ip {
+        match resp.status() {
+            http::StatusCode::NOT_FOUND => jail_strike(ip, 1),
+            http::StatusCode::BAD_REQUEST if is_api => jail_strike(ip, 1),
+            _ => {}
+        }
+    }
+    resp
 }
 // ---- public web tools (public mode only): check, request, cbom, compare. SSRF guard = check::Guard::Strict. ----
 static WEB_LIMIT: std::sync::OnceLock<unicomm_check::RateLimiter> = std::sync::OnceLock::new();
@@ -278,6 +353,7 @@ fn web_err(status: http::StatusCode, code: &str, msg: &str) -> axum::response::R
 fn web_admit(peer: Option<Extension<PeerIp>>) -> Result<tokio::sync::SemaphorePermit<'static>, axum::response::Response> {
     let ip = peer.map(|p| p.0.0).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
     if !WEB_LIMIT.get_or_init(|| unicomm_check::RateLimiter::new(20, std::time::Duration::from_secs(60))).allow(ip) {
+        jail_strike(ip, 2);
         return Err(web_err(http::StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", "too many requests from this address (20 per minute)"));
     }
     WEB_SLOTS.try_acquire().map_err(|_| web_err(http::StatusCode::SERVICE_UNAVAILABLE, "BUSY", "3 checks are already running; try again in a few seconds"))
@@ -466,16 +542,18 @@ pub fn server_config_mtls(kx: Kx, alpn: &[&[u8]], cert_key: Option<(&str, &str)>
     Ok(cfg)
 }
 
-async fn index(h: axum::http::HeaderMap, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
+async fn index(h: axum::http::HeaderMap, uri: axum::http::Uri, Extension(c): Extension<ConnInfo>) -> axum::response::Response {
     if wants_html(&h) {
+        let page = if public() && is_pq_host(&h, &uri) { PQ_HTML } else { SITE_HTML };
         return ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".to_string()),
-                 (header::ALT_SVC, if c.port == 0 { "clear".to_string() } else { format!("h3=\":{}\"; ma=86400", c.port) })], SITE_HTML).into_response();
+                 (header::STRICT_TRANSPORT_SECURITY, if c.port != 0 && public() { "max-age=86400".to_string() } else { "max-age=0".to_string() }),
+                 (header::ALT_SVC, if c.port == 0 { "clear".to_string() } else { format!("h3=\":{}\"; ma=86400", c.port) })], page).into_response();
     }
     let body = format!("{{\"service\":\"unicomm-pq-mvp\",\"protocol\":\"{}\",\"alpn\":\"{}\",\"key_exchange\":\"{}\",\"cipher\":\"{}\",\"policy\":\"{}\",\"profile\":\"{}\",\"post_quantum\":{}}}\n",
         c.proto, c.alpn, c.group, c.cipher, c.profile, c.profile, c.pq);
     ([(header::CONTENT_TYPE, "application/json".to_string()),
       (header::ALT_SVC, if c.port == 0 { String::new() } else { format!("h3=\":{}\"; ma=86400", c.port) }),
-      (header::STRICT_TRANSPORT_SECURITY, if c.port == 0 || public() { "max-age=0".to_string() } else { "max-age=300".to_string() }),
+      (header::STRICT_TRANSPORT_SECURITY, if c.port == 0 { "max-age=0".to_string() } else if public() { "max-age=86400".to_string() } else { "max-age=300".to_string() }), // public site: 1 day, no includeSubDomains/preload (raise once the plain-HTTP demo is retired)
       (header::CACHE_CONTROL, "no-store".to_string()),
       (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string())], body).into_response()
 }
@@ -751,5 +829,22 @@ mod playground_tests {
         assert!(pg_run("sign", &json!({"message": "x".repeat(5000)})).is_err());
         assert!(pg_run("keygen", &json!({})).is_err(), "the playground must not generate keys for visitors");
         assert!(pg_run("sign", &json!({"message": "m", "private_key": "AAAA"})).is_ok(), "an extra private_key field is ignored, never used");
+    }
+}
+
+#[cfg(test)]
+mod jail_tests {
+    use super::*;
+    #[test]
+    fn repeated_strikes_ban_and_loopback_is_exempt() {
+        let ip: std::net::IpAddr = "203.0.113.77".parse().unwrap();
+        assert!(jail_left(ip).is_none());
+        for _ in 0..9 { jail_strike(ip, 1); }
+        assert!(jail_left(ip).is_none(), "9 strikes must not ban");
+        jail_strike(ip, 1);
+        assert!(jail_left(ip).is_some_and(|s| s > 1700), "10 strikes ban for ~30 minutes");
+        let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        for _ in 0..50 { jail_strike(lo, 2); }
+        assert!(jail_left(lo).is_none());
     }
 }
