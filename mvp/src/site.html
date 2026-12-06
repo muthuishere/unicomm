@@ -137,7 +137,7 @@ nav a[aria-current=page]{box-shadow:inset 2px 0 0 var(--acc);background:var(--gl
 <div class="card"><h4 style="margin:0">Request runner</h4><p>pqcurl in the browser: method, headers, body, policy, h1/h2/h3/ws. Shows key exchange, certificate and timings.</p><a class="run" href="#tools/request">Open</a></div>
 <div class="card"><h4 style="margin:0">Policy compare</h4><p>One URL under hybrid, pq-required, cnsa2, classical and HTTP/3, side by side.</p><a class="run" href="#tools/compare">Open</a></div>
 <div class="card"><h4 style="margin:0">CBOM / CNSA 2.0</h4><p>Cryptographic inventory of an endpoint against CNSA 2.0. CLI: <code>unicomm cbom --scan</code>.</p><a class="run" href="#tools/cbom">Open</a></div>
-<div class="card"><h4 style="margin:0">Your own browser</h4><p>Nine live connections from this browser to this server, with what each negotiated.</p><a class="run" href="#tools/browser">Open</a></div>
+<div class="card"><h4 style="margin:0">Your own browser</h4><p>Seven live connections from this browser to this server, with what each negotiated.</p><a class="run" href="#tools/browser">Open</a></div>
 <div class="card"><h4 style="margin:0">PQ crypto playground</h4><p>ML-KEM, ML-DSA and AES-256-GCM, hands on.</p><a class="run" href="/playground">Open</a></div>
 </div></section>
 
@@ -176,7 +176,6 @@ nav a[aria-current=page]{box-shadow:inset 2px 0 0 var(--acc);background:var(--gl
 <p class="lead">Each row opens a real connection from your browser to this server and shows what was negotiated.</p>
 <p><button class="run" onclick="runAll()">Run all tests</button></p>
 <div class="card tw"><table><thead><tr><th scope="col">Test</th><th scope="col">Endpoint</th><th scope="col">Result</th><th scope="col">Key exchange</th><th scope="col">Protocol</th></tr></thead><tbody id="tests"></tbody></table></div>
-<p class="note" id="mixnote"></p>
 <p class="note">HTTP/3: browsers start on TCP and switch to QUIC only after the server advertises <code>Alt-Svc: h3</code>, so the HTTP/3 row retries a few times. If UDP 443 is blocked on your network it stays on HTTP/2. cnsa2 (:8445) is expected to fail in a browser: no browser offers ML-KEM-1024, and its ML-DSA-87 certificate comes from our own CA. Use <code>pqcurl</code> for that one.</p></section>
 
 <section id="streaming"><h2>Streaming lab</h2>
@@ -440,11 +439,8 @@ TESTS=[
  {n:"pq-required",u:"https://"+H0+":"+SITE.pq_required_port+"/",want:"pq",f:()=>j("https://"+H0+":"+SITE.pq_required_port+"/")},
  {n:"WSS pq-required",u:"wss://"+H0+":"+SITE.pq_required_port+"/ws",want:"pq",ws:true,f:()=>wsTest("wss://"+H0+":"+SITE.pq_required_port+"/ws")},
  {n:"classical listener",u:"https://"+H0+":"+SITE.classical_port+"/",want:"classical",f:()=>j("https://"+H0+":"+SITE.classical_port+"/")},
- {n:"cnsa2 (expected to fail in a browser)",u:"https://"+H0+":"+SITE.cnsa2_port+"/",want:"fail",f:()=>j("https://"+H0+":"+SITE.cnsa2_port+"/")},
- {n:"plain HTTP",u:"http://"+HP+"/",want:"plain",plain:true,f:()=>j("http://"+HP+"/")},
- {n:"plain WS",u:"ws://"+HP+"/ws",want:"plain",plain:true,ws:true,f:()=>wsTest("ws://"+HP+"/ws")}];
+ {n:"cnsa2 (expected to fail in a browser)",u:"https://"+H0+":"+SITE.cnsa2_port+"/",want:"fail",f:()=>j("https://"+H0+":"+SITE.cnsa2_port+"/")}];
 document.getElementById("tests").innerHTML=TESTS.map((t,i)=>"<tr><td>"+t.n+"</td><td><code>"+t.u+"</code></td><td id=r"+i+">"+pill("mut","not run")+"</td><td id=k"+i+"></td><td id=p"+i+"></td></tr>").join("");
-if(onHttps)document.getElementById("mixnote").innerHTML='Plain rows run in a small http:// helper window that opens and closes by itself (allow pop-ups if your browser asks). Why: browsers never let an https page open plain http:// or ws:// (the "mixed content" rule), so those two rows need the page itself to be loaded over http. <button class="run" onclick="location.href=\'http://'+HP+'/#live-run\'">Run every row from the http page</button>';
 document.getElementById("rtc-room").value="call-"+Math.random().toString(36).slice(2,7);}
 // Browsers forbid an https page from opening http:// or ws:// (mixed content). So from the https page we open a tiny
 // http:// helper window (same click), it runs only the plain rows and posts the results back, then closes itself.
