@@ -91,6 +91,42 @@ Prototype, not audited. Standards mapping (FIPS 203, FIPS 204, CNSA 2.0), format
 - **Library, C ABI v2** (`include/unicomm.h`, ADR-0017; `uni_abi_version()` returns 2): `uni_request_json(opts_json, &out)` + `uni_version_json()`, with stable error codes (`PQ_REQUIRED`, `TLS_HANDSHAKE`, `CERT_UNTRUSTED`, `TIMEOUT`, `BAD_INPUT`, `CONNECT`, `HTTP`, `LIBRARY`), each with a hint. v1 `uni_request` stays: mode 0 = pq-required, 1 = hybrid, 2 = classical.
 - **Bindings** (`bindings/{go,python,ts,csharp,java}`, `bindings/test-all.sh`): every language has the same shape. `Client()` defaults to policy `hybrid` and the OS trust store, takes a per-request policy override, and offers `request(url, options)`, `get`, `post` and `version()`. Errors carry the same codes. See `bindings/README.md`.
 
+## Protocols and codecs (ADR-0023)
+Every example below was run against `cargo build --bin unicomm` on macOS loopback. Run them from a directory that has `certs/` (the servers create the local dev CA there on first start; clients trust `certs/ca.pem` if present). Only `tls://`, gRPC over TLS, `quic` and `webtransport` are encrypted and post-quantum under the policy; tcp, udp, unix, npipe and stdio are plaintext and say so.
+
+**gRPC** (hyper h2, no tonic; `docs/guides/grpc.md`, `grpc-server.md`). Compression is not supported.
+```sh
+unicomm grpc serve --listen 127.0.0.1:50051                          # echo + health + reflection; --desc/--mock/--backend, --policy, --client-ca
+unicomm grpc list     127.0.0.1:50051                                # services via reflection
+unicomm grpc list     127.0.0.1:50051 unicomm.demo.Echo -l           # methods with signatures
+unicomm grpc describe 127.0.0.1:50051 unicomm.demo.Echo
+unicomm grpc call     127.0.0.1:50051 unicomm.demo.Echo/Say -d '{"text":"hi"}' --policy pq-required   # {"keyExchange":"X25519MLKEM768","text":"hi"}
+unicomm grpc health   127.0.0.1:50051                                # {"status":"SERVING"}
+```
+**Codecs** (`docs/guides/codecs.md`). FlatBuffers is the envelope and a schemaless wrap; arbitrary `.fbs` needs flatc.
+```sh
+echo '{"a":1}' | unicomm codec encode --to msgpack --hex             # 81a16101
+echo '{"a":1}' | unicomm codec encode --to msgpack | unicomm codec convert --from msgpack --to cbor | unicomm codec decode --from cbor   # {"a":1}
+echo '{"hi":1}' | unicomm codec envelope pack --op echo.Say --kind request --codec json --frame | unicomm codec envelope unpack --frame
+unicomm codec list
+```
+**Raw transports** (`docs/guides/transports.md`). `stdio://` cannot listen; `npipe://` is Windows only and untested.
+```sh
+unicomm net listen tcp://127.0.0.1:7000 --echo --frame               # shell 1
+unicomm net send   tcp://127.0.0.1:7000 -d hello --frame             # shell 2: hello
+unicomm net ping   tcp://127.0.0.1:7000 --frame -c 2
+unicomm net listen tls://127.0.0.1:7001 --echo --policy pq-required  # shell 1
+unicomm net send   tls://127.0.0.1:7001 -d hi --policy pq-required --hex   # * tls key_exchange=X25519MLKEM768 post_quantum=true ...
+```
+**QUIC and WebTransport** (`docs/guides/quic-webtransport.md`). `cnsa2` is unsupported over QUIC; WebTransport is tested UniComm to UniComm only (no browser or Go interop).
+```sh
+unicomm quic listen quic://127.0.0.1:4433 --echo                     # shell 1
+unicomm quic send   quic://127.0.0.1:4433 -d hello                   # shell 2: * quic key_exchange=X25519MLKEM768 ... alpn=unicomm/1
+unicomm quic ping   quic://127.0.0.1:4433 -c 2
+unicomm quic wt listen webtransport://127.0.0.1:4434 --echo          # shell 1
+unicomm quic wt send   webtransport://127.0.0.1:4434/x -d hi         # shell 2
+```
+
 ## Clients
 - `client`: the test matrix (run the server with `--demo-insecure`).
 - **`unicomm curl`**: a curl-like client that always prints key_exchange and post_quantum. It trusts the OS roots plus `certs/ca.pem`.
