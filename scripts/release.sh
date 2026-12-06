@@ -19,7 +19,8 @@ mkdir -p "$DIST"
 # Reproducible-ish archives: sorted names, root:root, fixed mtime (GNU tar only on Linux; bsdtar flags on macOS).
 stage() { # stage <dir> <bin-dir> <ext>
   d="$1"; rm -rf "$d"; mkdir -p "$d/include"
-  for b in pq-mvp pqcurl unicomm unicomm-relay; do cp "$2/$b$3" "$d/$b$3"; done
+  cp "$2/unicomm$3" "$d/unicomm$3"   # ONE CLI: unicomm curl|server|cert|proxy|relay|update|check|cbom|pqc|sign|doctor|agent
+  cp "$ROOT/mvp/install/install.sh" "$ROOT/mvp/install/install.cmd" "$ROOT/mvp/install/install.ps1" "$d/"; chmod +x "$d/install.sh"
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/scripts/BINDINGS.txt" "$d/"; cp "$ROOT/mvp/include/unicomm.h" "$d/include/"
 }
 
@@ -29,7 +30,7 @@ if ! skipped macos; then
     (cd "$ROOT/mvp" && cargo build --release --locked)
     n="unicomm-v$VERSION-macos-arm64"; w="$(mktemp -d)"; stage "$w/$n" "$ROOT/mvp/target/release" ""
     cp "$ROOT/mvp/target/release/libunicomm_core.dylib" "$w/$n/"
-    strip -x "$w/$n/pq-mvp" "$w/$n/pqcurl" "$w/$n/unicomm" "$w/$n/unicomm-relay" "$w/$n/libunicomm_core.dylib" 2>/dev/null || true
+    strip -x "$w/$n/unicomm" "$w/$n/libunicomm_core.dylib" 2>/dev/null || true
     (cd "$w" && tar --uid 0 --gid 0 -czf "$DIST/$n.tar.gz" "$n"); rm -rf "$w"
   else echo "macOS arm64: skipped (not an Apple-silicon Mac)"; fi
 fi
@@ -42,15 +43,17 @@ if ! skipped windows; then
   if command -v cargo-xwin >/dev/null 2>&1; then
     echo "== Windows x64 (cargo-xwin) =="
     (cd "$ROOT/mvp" && cargo xwin build --release --locked --target x86_64-pc-windows-msvc \
-        --bin pq-mvp --bin pqcurl --bin unicomm --bin unicomm-relay)
+        --bin unicomm)
     n="unicomm-v$VERSION-windows-x64"; w="$(mktemp -d)"; stage "$w/$n" "$ROOT/mvp/target/x86_64-pc-windows-msvc/release" ".exe"
     cp "$ROOT/mvp/target/x86_64-pc-windows-msvc/release/unicomm_core.dll" "$w/$n/"
     rm -f "$DIST/$n.zip"; (cd "$w" && zip -qr "$DIST/$n.zip" "$n"); rm -rf "$w"
   else echo "Windows x64: skipped (cargo-xwin not installed)"; fi
 fi
 
+echo "== installers (also published as standalone release assets) =="
+cp "$ROOT/mvp/install/install.sh" "$ROOT/mvp/install/install.cmd" "$ROOT/mvp/install/install.ps1" "$DIST/"
 echo "== SHA256SUMS =="
-(cd "$DIST" && rm -f SHA256SUMS SHA256SUMS.sig && for f in unicomm-v$VERSION-*.tar.gz unicomm-v$VERSION-*.zip pqcurl-v$VERSION-*; do [ -f "$f" ] && shasum -a 256 "$f" >> SHA256SUMS; done; cat SHA256SUMS)
+(cd "$DIST" && rm -f SHA256SUMS SHA256SUMS.sig && for f in unicomm-v$VERSION-*.tar.gz unicomm-v$VERSION-*.zip unicomm-v$VERSION-*-static install.sh install.cmd install.ps1; do [ -f "$f" ] && shasum -a 256 "$f" >> SHA256SUMS; done; cat SHA256SUMS)
 
 if [ "$SIGN" = 1 ]; then
   U="$ROOT/mvp/target/release/unicomm"; [ -x "$U" ] || U="$(command -v unicomm || true)"

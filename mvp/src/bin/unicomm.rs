@@ -30,18 +30,63 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Local certificate authority
+    /// (compat alias of `cert`) Local certificate authority
+    #[command(hide = true)]
     Ca { #[command(subcommand)] op: CaOp },
-    /// Issue certificates from the local CA
+    /// Local CA, certificates and OS/browser trust: setup, status, remove, issue, list, rotate, export, import
     Cert { #[command(subcommand)] op: CertOp },
-    /// Install / remove the local CA in the OS trust stores
+    /// (compat alias of `cert setup|remove|status`) Install / remove the local CA in the OS trust stores
+    #[command(hide = true)]
     Trust { #[command(subcommand)] op: TrustOp },
-    /// Export / import a certificate bundle (folder or s3://)
+    /// (compat alias of `cert export|import`) Export / import a certificate bundle (folder or s3://)
+    #[command(hide = true)]
     Bundle { #[command(subcommand)] op: BundleOp },
     /// Check CA, trust and certificates
     Doctor,
     /// Print instructions for AI agents (SKILL.md)
     Agent,
+    /// Post-quantum curl: HTTP/HTTPS/WS/WSS client that reports the key exchange. Flags: --policy hybrid|pq-required|cnsa2|classical, --require-pq, --classical, --http3, --cacert, -d, -v
+    #[command(disable_help_flag = true)]
+    Curl { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// The UniComm demo/dev server (HTTPS+WSS+HTTP/3). Flags: --demo, --policy, --profile cnsa2, --public, --https-port, --http-port, --cert, --key, --domain, --cert-dir, --media-dir, --ui-port
+    #[command(disable_help_flag = true)]
+    Server { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// Shop relay data plane (and `relay tokens ...`). Run `unicomm relay --help`
+    #[command(disable_help_flag = true)]
+    Relay { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] args: Vec<String> },
+    /// API-to-API PQ proxy: `proxy 8080` wraps local port 8080 in PQ TLS; `proxy https://api.example:8446` lets a plain local app reach a PQ API
+    Proxy {
+        /// Local port, http://host:port (serve over PQ TLS) or https://remote (connect: plain local listener -> PQ TLS)
+        target: String,
+        /// Listen address (default 0.0.0.0:8443 when wrapping, 127.0.0.1:9000 when connecting)
+        #[arg(long)] listen: Option<String>,
+        /// hybrid | pq-required | cnsa2 (classical for connect only)
+        #[arg(long, default_value = "hybrid")] policy: String,
+        #[arg(long, requires = "key")] cert: Option<PathBuf>,
+        #[arg(long, requires = "cert")] key: Option<PathBuf>,
+        /// Local dev PKI directory used when --cert is not given (wrap mode)
+        #[arg(long, default_value = "certs")] cert_dir: String,
+        /// wrap mode: require client certificates signed by this CA PEM (mTLS)
+        #[arg(long)] client_ca: Option<PathBuf>,
+        /// wrap mode: also listen for HTTP/3 on the same UDP port
+        #[arg(long)] http3: bool,
+        /// Raw TCP (e.g. postgres) instead of HTTP; target is host:port
+        #[arg(long)] tcp: bool,
+        /// With --tcp: treat target as the remote and connect to it (default is to wrap a local service)
+        #[arg(long)] connect: bool,
+        #[arg(long)] metrics_path: Option<String>,
+        /// connect mode: trust this CA PEM only
+        #[arg(long)] cacert: Option<PathBuf>,
+        /// connect mode: name to verify the server certificate against
+        #[arg(long)] server_name: Option<String>,
+    },
+    /// Update this binary from GitHub Releases (muthuishere/unicomm), verifying SHA256
+    Update {
+        /// Only report the latest version
+        #[arg(long)] check: bool,
+        /// Install this version instead of the latest (e.g. 0.1.2)
+        #[arg(long)] version: Option<String>,
+    },
     /// Cryptographic inventory (CBOM): local certs + live TLS endpoints vs CNSA 2.0. Exit 4 if any HIGH finding.
     Cbom {
         /// CycloneDX 1.6 CBOM JSON instead of the table
@@ -51,7 +96,8 @@ enum Cmd {
         /// Extra certificate directories (always includes $UNICOMM_HOME or ~/.unicomm)
         #[arg(long, num_args = 1..)] dir: Vec<PathBuf>,
     },
-    /// Expose a plain-HTTP API (or any TCP service) over post-quantum TLS: TLS-terminating reverse proxy
+    /// (compat alias of `proxy <port>`) Expose a plain-HTTP API (or any TCP service) over post-quantum TLS
+    #[command(hide = true)]
     Serve {
         /// Address to listen on (TLS)
         #[arg(long, default_value = "0.0.0.0:8443")] listen: String,
@@ -73,7 +119,8 @@ enum Cmd {
         /// Serve Prometheus counters at this path (e.g. /_unicomm/metrics); shadows an upstream route of the same path
         #[arg(long)] metrics_path: Option<String>,
     },
-    /// Local plain-HTTP (or raw TCP) proxy that reaches a remote API over post-quantum TLS
+    /// (compat alias of `proxy https://...`) Local plain-HTTP (or raw TCP) proxy that reaches a remote API over post-quantum TLS
+    #[command(hide = true)]
     Connect {
         /// Local plain listener; a legacy app calls http://this-address
         #[arg(long, default_value = "127.0.0.1:9000")] listen: String,
@@ -165,6 +212,31 @@ enum CertOp {
     },
     /// List issued certificates
     List,
+    /// One step: create the local CA if missing, issue a localhost certificate, trust the CA in the OS + browser stores (sudo/UAC)
+    Setup {
+        /// CA name (only used when the CA is created)
+        #[arg(long)] name: Option<String>,
+        /// Create the CA and certificate but leave the OS trust store alone
+        #[arg(long)] no_trust: bool,
+    },
+    /// Show the CA, where it is trusted, and the issued certificates (read-only)
+    Status,
+    /// Remove the local CA from the OS + browser trust stores (keeps the files in $UNICOMM_HOME)
+    Remove,
+    /// Replace the CA: back up, create a new P-384 CA, reissue every leaf. Trust store untouched; run `cert setup` afterwards
+    Rotate { #[arg(long)] name: Option<String> },
+    /// Export the CA + certificates as a bundle (folder or s3://)
+    Export {
+        dest: String,
+        #[arg(long)] encrypt: bool,
+        #[arg(long)] include_ca_key: bool,
+    },
+    /// Import a bundle created by `cert export`
+    Import {
+        src: String,
+        #[arg(long)] out: Option<PathBuf>,
+        #[arg(long)] name: Option<String>,
+    },
 }
 #[derive(Subcommand)]
 enum TrustOp {
@@ -540,6 +612,86 @@ fn doctor() -> Result<()> {
     Ok(())
 }
 
+fn cert_setup(name: Option<String>, no_trust: bool, dry: bool) -> Result<()> {
+    if ca_dir().join("ca.pem").exists() { println!("CA already exists: {}", ca_name()?); } else { ca_init(name)?; }
+    if !home().join("certs/localhost").exists() { issue(&["localhost".into(), "127.0.0.1".into(), "::1".into()], None, 397)?; }
+    if no_trust { println!("trust store untouched (--no-trust). Later: unicomm cert setup"); return Ok(()); }
+    trust(&TrustOp::Install, dry)
+}
+
+fn cert_status() -> Result<()> {
+    println!("home: {}", home().display());
+    match ca_name() { Ok(n) => println!("CA:   {n}"), Err(_) => { println!("CA:   missing -> unicomm cert setup"); return Ok(()); } }
+    trust(&TrustOp::Status, true)?;
+    list()
+}
+
+// ---------- self-update from GitHub Releases ----------
+fn curl_bytes(url: &str) -> Result<Vec<u8>> {
+    let o = Command::new("curl").args(["-fsSL", "--proto", "=https", "--tlsv1.2", "-H", "Accept: application/vnd.github+json", url]).output().context("running curl (needed for unicomm update)")?;
+    if !o.status.success() { bail!("download failed: {url}: {}", String::from_utf8_lossy(&o.stderr).trim()); }
+    Ok(o.stdout)
+}
+
+fn release_platform() -> Result<&'static str> {
+    Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macos-arm64", ("linux", "x86_64") => "linux-x64", ("linux", "aarch64") => "linux-arm64", ("windows", "x86_64") => "windows-x64",
+        (os, arch) => bail!("no release build for {os}/{arch}"),
+    })
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn update(check: bool, version: Option<String>, dry: bool) -> Result<()> {
+    const REPO: &str = "muthuishere/unicomm";
+    let cur = env!("CARGO_PKG_VERSION");
+    let explicit = version.is_some();
+    let ver = match version {
+        Some(v) => v.trim_start_matches('v').to_string(),
+        None => {
+            let j: serde_json::Value = serde_json::from_slice(&curl_bytes(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?)?;
+            j["tag_name"].as_str().ok_or_else(|| anyhow!("no tag_name in the latest release"))?.trim_start_matches('v').to_string()
+        }
+    };
+    if ver.is_empty() || !ver.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') { bail!("bad version {ver:?}"); }
+    println!("installed {cur}, target {ver}");
+    if check { return Ok(()); }
+    if ver == cur && !explicit { println!("already up to date"); return Ok(()); }
+    let plat = release_platform()?;
+    let ext = if cfg!(windows) { "zip" } else { "tar.gz" };
+    let stem = format!("unicomm-v{ver}-{plat}");
+    let base = format!("https://github.com/{REPO}/releases/download/v{ver}");
+    let exe = std::env::current_exe()?;
+    if dry { println!("would download {base}/{stem}.{ext} + SHA256SUMS, verify SHA256, replace {}", exe.display()); return Ok(()); }
+    let sums = String::from_utf8(curl_bytes(&format!("{base}/SHA256SUMS"))?)?;
+    let want = sums.lines().filter_map(|l| { let mut p = l.split_whitespace(); let h = p.next()?; let f = p.next()?; (f.trim_start_matches('*') == format!("{stem}.{ext}")).then(|| h.to_lowercase()) }).next()
+        .ok_or_else(|| anyhow!("{stem}.{ext} not listed in SHA256SUMS"))?;
+    let data = curl_bytes(&format!("{base}/{stem}.{ext}"))?;
+    let got = sha256_hex(&data);
+    if got != want { bail!("SHA256 mismatch for {stem}.{ext}: expected {want}, got {got}. Nothing installed"); }
+    println!("sha256 ok: {got}");
+    let tmp = std::env::temp_dir().join(format!("unicomm-update-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp)?;
+    let arc = tmp.join(format!("a.{ext}"));
+    std::fs::write(&arc, &data)?;
+    let st = Command::new("tar").args(if cfg!(windows) { ["-xf"] } else { ["-xzf"] }).arg(&arc).arg("-C").arg(&tmp).status().context("running tar")?;
+    if !st.success() { bail!("could not extract the archive"); }
+    let newbin = tmp.join(&stem).join(if cfg!(windows) { "unicomm.exe" } else { "unicomm" });
+    if !newbin.is_file() { bail!("{} not found in the archive", newbin.display()); }
+    let staged = exe.with_extension("new");
+    std::fs::copy(&newbin, &staged)?;
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?; }
+    #[cfg(windows)]
+    { let old = exe.with_extension("old"); let _ = std::fs::remove_file(&old); std::fs::rename(&exe, &old)?; }
+    std::fs::rename(&staged, &exe).with_context(|| format!("replacing {} (permissions? re-run with sudo)", exe.display()))?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    println!("updated {cur} -> {ver}: {}", exe.display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -548,6 +700,31 @@ fn main() -> Result<()> {
         Cmd::Ca { op: CaOp::Show } => { println!("{}  ({})", ca_dir().join("ca.pem").display(), ca_name()?); Ok(()) }
         Cmd::Cert { op: CertOp::Issue { names, out, days } } => issue(&names, out, days),
         Cmd::Cert { op: CertOp::List } => list(),
+        Cmd::Cert { op: CertOp::Setup { name, no_trust } } => cert_setup(name, no_trust, cli.dry_run),
+        Cmd::Cert { op: CertOp::Status } => cert_status(),
+        Cmd::Cert { op: CertOp::Remove } => trust(&TrustOp::Uninstall, cli.dry_run),
+        Cmd::Cert { op: CertOp::Rotate { name } } => ca_rotate(name),
+        Cmd::Cert { op: CertOp::Export { dest, encrypt, include_ca_key } } => bundle_export(&dest, encrypt, include_ca_key),
+        Cmd::Cert { op: CertOp::Import { src, out, name } } => bundle_import(&src, out, name),
+        Cmd::Curl { args } => { tokio::runtime::Runtime::new()?.block_on(unicomm_core::curl::main_with(args)); Ok(()) }
+        Cmd::Server { args } => { let mut a = vec!["unicomm server".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::server::run(a)) }
+        Cmd::Relay { args } => { let mut a = vec!["unicomm relay".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::relay_cli::run(a)) }
+        Cmd::Update { check, version } => update(check, version, cli.dry_run),
+        Cmd::Proxy { target, listen, policy, cert, key, cert_dir, client_ca, http3, tcp, connect, metrics_path, cacert, server_name } => {
+            let policy = unicomm_core::Policy::parse(&policy).ok_or_else(|| anyhow!("unknown --policy {policy:?}: hybrid, pq-required, cnsa2, classical"))?;
+            let p = |x: PathBuf| x.to_string_lossy().to_string();
+            let remote = if tcp { connect } else { target.starts_with("https://") };
+            let rt = tokio::runtime::Runtime::new()?;
+            if remote {
+                let o = unicomm_core::proxy::ConnectOpts { listen: listen.unwrap_or("127.0.0.1:9000".into()), to: target, policy, cacert: cacert.map(p), client: cert.zip(key).map(|(c, k)| (p(c), p(k))), server_name, tcp };
+                rt.block_on(unicomm_core::proxy::connect(o))
+            } else {
+                let upstream = if target.chars().all(|c| c.is_ascii_digit()) { format!("{}127.0.0.1:{target}", if tcp { "" } else { "http://" }) } else { target };
+                let o = unicomm_core::proxy::ServeOpts { listen: listen.unwrap_or("0.0.0.0:8443".into()), upstream, policy, cert: cert.zip(key).map(|(c, k)| (p(c), p(k))), cert_dir: Some(cert_dir),
+                    client_ca: client_ca.map(p), http3, tcp, metrics_path };
+                rt.block_on(unicomm_core::proxy::serve(o))
+            }
+        }
         Cmd::Trust { op } => trust(&op, cli.dry_run),
         Cmd::Bundle { op: BundleOp::Export { dest, encrypt, include_ca_key } } => bundle_export(&dest, encrypt, include_ca_key),
         Cmd::Bundle { op: BundleOp::Import { src, out, name } } => bundle_import(&src, out, name),

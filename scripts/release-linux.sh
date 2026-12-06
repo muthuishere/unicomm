@@ -2,7 +2,7 @@
 # Build the Linux release archives (x64 + arm64) in Docker (buildx; arm64 and amd64 both work on Apple silicon via emulation).
 #   scripts/release-linux.sh [--no-static] [--no-smoke] [--arch amd64|arm64]
 # Output: dist/v<version>/unicomm-v<version>-linux-{x64,arm64}.tar.gz and, unless --no-static,
-#         pqcurl-v<version>-linux-{x64,arm64}-static (musl, fully static pqcurl). No tag, no release, no upload.
+#         unicomm-v<version>-linux-{x64,arm64}-static (musl, fully static single unicomm CLI). No tag, no release, no upload.
 # Each archive is smoke-tested in clean containers (scripts/smoke-linux.sh) unless --no-smoke.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,14 +20,14 @@ for a in $ARCHES; do
   docker buildx build --platform "linux/$a" -f "$ROOT/scripts/release-linux.Dockerfile" --target dist \
     --build-arg "VERSION=$VERSION" --build-arg "ARCHNAME=$n" --output "type=local,dest=$DIST" "$ROOT"
   if [ "$STATIC" = 1 ]; then
-    echo "== linux/$a: static pqcurl (musl) =="
+    echo "== linux/$a: static unicomm (musl) =="
     tmp="$(mktemp -d)"
     if docker buildx build --platform "linux/$a" -f "$ROOT/scripts/release-linux.Dockerfile" --target static --output "type=local,dest=$tmp" "$ROOT"; then
-      mv "$tmp/pqcurl-static" "$DIST/pqcurl-v$VERSION-linux-$n-static"
-    else echo "static pqcurl build failed for $a (skipped)" >&2; fi
+      mv "$tmp/unicomm-static" "$DIST/unicomm-v$VERSION-linux-$n-static"
+    else echo "static unicomm build failed for $a (skipped)" >&2; fi
     rm -rf "$tmp"
   fi
   [ "$SMOKE" = 1 ] && "$ROOT/scripts/smoke-linux.sh" "$a" "$DIST"
 done
 echo "== artifacts in $DIST =="
-(cd "$DIST" && ls -l && shasum -a 256 *.tar.gz pqcurl-* 2>/dev/null)
+(cd "$DIST" && ls -l && shasum -a 256 *.tar.gz *-static 2>/dev/null)
