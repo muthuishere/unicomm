@@ -1,0 +1,160 @@
+---
+title: "Quick start"
+description: "Make a post-quantum request in Rust, Go, TypeScript, Python, C#, Java or the CLI. Pick a language once; the tabs stay in sync."
+---
+import { Aside, Tabs, TabItem, Steps } from '@astrojs/starlight/components';
+
+Every language does the same thing: one request, a policy (default `hybrid`), and a result that tells you the negotiated key exchange and
+whether it was post-quantum. Pick your language once; the tabs stay in sync across the site.
+
+<Steps>
+
+1. **Build the library and start the demo server.**
+
+   ```sh
+   cd mvp
+   cargo build --release
+   ./target/release/pq-mvp --demo-insecure   # :8443 hybrid, :8446 pq-required, :8444 classical (demo only), :8088 plain (demo only)
+   ```
+
+   The first run creates a local CA in `mvp/certs/ca.pem`. The examples below pass it as `ca.pem`. Or skip the local server and use the
+   public demo at [muthuishere.website](https://muthuishere.website), which has a real certificate (leave the CA out).
+
+2. **Make a request.**
+
+   <Tabs syncKey="lang">
+   <TabItem label="Rust">
+   ```rust
+   // Cargo.toml: unicomm_core = { package = "pq-mvp", path = "../unicomm/mvp" }
+   fn main() {
+       // Same options and result as the C ABI's uni_request_json. Blocking call.
+       let r = unicomm_core::ffi::request_value(
+           r#"{"url":"https://localhost:8443/","policy":"hybrid","ca_path":"certs/ca.pem"}"#,
+       );
+       println!("{} {} post_quantum={}", r["status"], r["key_exchange"], r["post_quantum"]);
+       // on failure r["ok"] is false and r["error_code"] is one of the stable codes
+   }
+   ```
+   </TabItem>
+   <TabItem label="Go (crypto/tls)">
+   ```go
+   // Pure Go, no cgo, no shared library. Go 1.24+ ships X25519MLKEM768 in crypto/tls.
+   // go get github.com/muthuishere/unicomm/mvp/relay/goclient
+   import (
+       "crypto/tls"; "crypto/x509"; "fmt"; "net/http"; "os"
+       "github.com/muthuishere/unicomm/mvp/relay/goclient"
+   )
+
+   func main() {
+       cfg, _ := goclient.TLSConfig(goclient.PQRequired) // Hybrid | PQRequired | Classical (no cnsa2 in Go)
+       roots, _ := x509.SystemCertPool()
+       pem, _ := os.ReadFile("ca.pem")
+       roots.AppendCertsFromPEM(pem)
+       cfg.RootCAs = roots
+       hc := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
+       res, err := hc.Get("https://localhost:8443/")
+       if err != nil { fmt.Println("refused:", err); return }
+       defer res.Body.Close()
+       kx, pq := goclient.KeyExchange(*res.TLS)
+       fmt.Println(res.StatusCode, kx, pq)
+   }
+   ```
+   </TabItem>
+   <TabItem label="Go (binding)">
+   ```go
+   // Loads libunicomm_core through purego (no cgo). All four policies, HTTP/3.
+   // go get github.com/muthuishere/unicomm/mvp/bindings/go
+   import "github.com/muthuishere/unicomm/mvp/bindings/go/unicomm"
+
+   c := &unicomm.Client{CAPath: "ca.pem"}            // zero value = OS trust, policy hybrid
+   r, err := c.Get("https://localhost:8443/")
+   var ue *unicomm.Error
+   if errors.As(err, &ue) { log.Fatal(ue.Code, ": ", ue.Hint) }
+   fmt.Println(r.Status, r.KeyExchange, r.PostQuantum, r.Text())
+   ```
+   </TabItem>
+   <TabItem label="TypeScript">
+   ```ts
+   // Node 24+, koffi. Package name in the repo: @deemwar/unicomm (bindings/ts).
+   import { Client, UniCommError } from "@deemwar/unicomm";
+
+   const c = new Client({ caPath: "ca.pem" });         // policy hybrid
+   try {
+     const r = await c.get("https://localhost:8443/");
+     console.log(r.status, r.keyExchange, r.json());
+   } catch (e) {
+     if (e instanceof UniCommError) console.error(e.code, e.hint);
+   }
+   ```
+   </TabItem>
+   <TabItem label="Python">
+   ```python
+   # Python 3.9+, ctypes. pip install ./mvp/bindings/python
+   import unicomm
+
+   c = unicomm.Client(ca_path="ca.pem")                 # policy hybrid; or policy=unicomm.PQ_REQUIRED
+   try:
+       r = c.get("https://localhost:8443/")
+       print(r.status, r.key_exchange, r.post_quantum, r.json())
+   except unicomm.PQRequiredError as e:
+       print("server is not post-quantum (pq-required):", e.hint)
+   except unicomm.UniCommError as e:
+       print(e.code, e.hint)
+   ```
+   </TabItem>
+   <TabItem label="C#">
+   ```csharp
+   // .NET 10, LibraryImport. dotnet pack mvp/bindings/csharp/UniComm
+   using Deemwar.UniComm;
+
+   var c = new UniCommClient { CaPath = "ca.pem", Policy = Policy.Hybrid };
+   try {
+       var r = await c.GetAsync("https://localhost:8443/");
+       Console.WriteLine($"{r.Status} {r.KeyExchange}");
+   } catch (UniCommException e) when (e.Code == ErrorCodes.PqRequired) {
+       Console.WriteLine(e.Hint);
+   }
+   ```
+   </TabItem>
+   <TabItem label="Java">
+   ```java
+   // JDK 22+, FFM. Run with --enable-native-access=ALL-UNNAMED
+   UniComm c = UniComm.builder().caPath("ca.pem").policy(UniComm.Policy.HYBRID).build();
+   try {
+       UniComm.Response r = c.get("https://localhost:8443/");
+       System.out.println(r.status() + " " + r.keyExchange());
+   } catch (UniComm.UniCommException e) {
+       System.err.println(e.code() + ": " + e.hint());
+   }
+   ```
+   </TabItem>
+   <TabItem label="CLI">
+   ```sh
+   # pqcurl: curl-like, always prints key_exchange and post_quantum
+   ./target/release/pqcurl --cacert certs/ca.pem https://localhost:8443/           # hybrid (default)
+   ./target/release/pqcurl --require-pq https://localhost:8446/                    # pq-required, fails closed
+   ./target/release/pqcurl --http3 https://localhost:8443/                         # HTTP/3
+   ./target/release/pqcurl --policy classical https://localhost:8444/              # explicit opt-in
+   ./target/release/pqcurl --policy cnsa2 https://localhost:8445/                  # needs pq-mvp --profile cnsa2
+   ```
+   </TabItem>
+   </Tabs>
+
+
+3. **Read the result.** Every response carries `key_exchange` (for example `X25519MLKEM768`), `cipher`, `protocol` (`HTTP/1.1`, `HTTP/2` or
+   `HTTP/3`), the `policy` and `post_quantum`. Under `hybrid` a classical fallback gives `post_quantum = false`. Under `pq-required` it is an error
+   (`PQ_REQUIRED`) instead. HTTP 4xx and 5xx are not errors; they come back as responses.
+
+</Steps>
+
+<Aside type="note" title="What the snippets are checked against">
+The Go (binding), TypeScript, Python, C# and Java snippets are the quick starts from the binding READMEs, and the repo's own demos
+(`mvp/bindings/*`, run by `test-all.sh`) exercise the same calls. `scripts/check-samples.mjs` in this site greps every identifier above against the
+source. The Rust snippet (`unicomm_core::ffi::request_value`) was compiled and run against https://muthuishere.website and returned status 200, X25519MLKEM768, post_quantum true. The other snippets are not executed by the docs build.
+</Aside>
+
+## Next
+
+- Pick the strictness you need: [TLS policies](/unicomm/policies/).
+- Bindings in detail, with the same options in every language: [Bindings and errors](/unicomm/bindings/).
+- A relay or tunnel for an app behind NAT: [Protocols](/unicomm/protocols/).

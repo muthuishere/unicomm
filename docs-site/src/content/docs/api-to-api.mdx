@@ -1,0 +1,56 @@
+---
+title: "API to API (serve / connect)"
+description: "Put post-quantum TLS in front of a plain HTTP API, or reach a remote API over it, without changing either application. v0.1.1."
+---
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+<Aside type="caution" title="v0.1.1, in development">
+`unicomm serve` and `unicomm connect` are v0.1.1 features. When this page was written they existed only as uncommitted work in a development
+worktree (`v011/pq-proxy`), not on `main` and not in a release. The flags below come from that source and may change before release; run
+`unicomm serve --help` and `unicomm connect --help` on the build you have. They were not run for this page.
+</Aside>
+
+Two small proxies cover the common case where you cannot touch the application code:
+
+- `unicomm serve` is a TLS-terminating reverse proxy. It listens with a UniComm policy and forwards to a plain-HTTP upstream (or, with `--tcp`, any TCP service).
+- `unicomm connect` is the other end: a local plain-HTTP listener that reaches a remote HTTPS API over the chosen policy (or, with `--tcp`, TLS-wraps a raw stream).
+
+```text
+legacy client --http--> unicomm connect  ==PQ TLS==>  unicomm serve --http--> legacy API
+   (loopback)           127.0.0.1:9000                 0.0.0.0:8443            127.0.0.1:8080
+```
+
+## serve
+
+```sh
+unicomm serve --upstream http://127.0.0.1:8080 --listen 0.0.0.0:8443 --policy pq-required \
+              --cert fullchain.pem --key key.pem
+```
+
+| Flag | Meaning |
+|---|---|
+| `--upstream` (required) | plain upstream, `http://127.0.0.1:8080`; with `--tcp` a `host:port` |
+| `--listen` | TLS listen address, default `0.0.0.0:8443` |
+| `--policy` | `hybrid` (default), `pq-required`, `cnsa2` |
+| `--cert` / `--key` | certificate chain and key; without them the local dev PKI in `--cert-dir` (default `certs`) |
+| `--client-ca` | mTLS: require a client certificate signed by a CA in this PEM file |
+| `--http3` | also listen for HTTP/3 on the same port number over UDP (not with `--tcp` or cnsa2) |
+| `--tcp` | TLS-terminate a raw TCP service instead of HTTP |
+| `--metrics-path` | serve Prometheus counters at this path, for example `/_unicomm/metrics` |
+
+## connect
+
+```sh
+unicomm connect --listen 127.0.0.1:9000 --to https://api.example:8446 --policy pq-required --cacert ca.pem
+curl http://127.0.0.1:9000/health        # your legacy client talks plain HTTP to the local proxy
+```
+
+Flags: `--listen` (default `127.0.0.1:9000`), `--to` (required), `--policy` (`hybrid` default, also `pq-required`, `cnsa2`, `classical`), `--cacert` (trust only
+this CA), `--cert` / `--key` (mTLS client identity), `--server-name`, `--tcp`.
+
+## Limits stated in the source
+
+- The leg between the proxy and the plain side is **not encrypted**. Keep it on loopback or a private network.
+- The proxy opens a new connection to the plain side for every request (no pooling).
+- HTTP/1.1 and HTTP/2, WebSocket upgrade passthrough and streaming bodies are handled; the tests for them were not part of this docs work.
+- This conflicts with ADR-0010 (no plaintext hop) unless the plain leg stays on one host. That is a known gap, listed under [Security and limits](/unicomm/security/).

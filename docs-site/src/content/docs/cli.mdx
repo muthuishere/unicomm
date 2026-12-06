@@ -1,0 +1,30 @@
+---
+title: "CLI"
+description: "The binaries: pq-mvp, pqcurl, unicomm, unicomm-relay, and the Go tools unicerts and relaytest."
+---
+import { Aside } from '@astrojs/starlight/components';
+
+Built by `cargo build --release` in `mvp/` (the Go tools are separate).
+
+| Binary | Does |
+|---|---|
+| `pq-mvp` | demo and public server: HTTPS, WSS, HTTP/3 on several policies, a UI at `/ui`, a loopback-only local console. `--public` serves the dashboard with a real certificate (`--cert`, `--key`, `--domain`) |
+| `pqcurl` | curl-like client that always prints `key_exchange` and `post_quantum`. Flags: `--policy`, `--require-pq`, `--classical`, `--http3`, `-d`, `--cacert`, `-v` |
+| `unicomm` | local CA and certificates, trust install, encrypted bundles, `doctor`, `cbom`, `sign`, `agent` (instructions for AI agents). v0.1.1 adds `serve`, `connect`, `check` (see their pages) |
+| `unicomm-relay` | the relay data plane (ADR-0021). Flags include `--listen`, `--policy`, `--cert`, `--key`, `--forward-listen`, `--auth-url`, `--keys-file`, `--drain-secs` |
+| `unicerts` (Go) | local CA and trust: `setup`, `remove`, `status`. Stores under `~/data/unicerts/` |
+| `client`, `pqbench` | the server test matrix; the handshake benchmark |
+
+```sh
+unicomm ca init
+unicomm cert issue localhost 127.0.0.1 ::1 --out ./certs
+unicomm trust install --dry-run        # prints what would change; trust install needs sudo/UAC
+unicomm cbom --scan localhost:8443
+unicomm sign keygen && unicomm sign sign release.tar && unicomm sign verify release.tar   # ML-DSA-87 detached signature
+unicomm doctor
+```
+
+<Aside type="caution">`unicomm trust install` changes your OS trust store. Use `--dry-run` first, and never print key files.</Aside>
+
+Pqcurl exit codes: 0 ok (check `post_quantum`), 1 error or handshake refused, 2 usage, 3 connected but the result does not meet a PQ policy.
+A known issue: `unicomm bundle import --out` verifies the chain only for the name `localhost`; `unicerts` does not have this problem.
