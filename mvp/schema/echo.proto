@@ -1,0 +1,21 @@
+syntax = "proto3";
+package unicomm.demo;
+
+// Demo service built into UniComm's gRPC server (unicomm.demo.Echo).
+service Echo {
+  rpc Say(SayRequest) returns (SayReply);                  // unary
+  rpc Repeat(RepeatRequest) returns (stream SayReply);     // server streaming
+  rpc Collect(stream SayRequest) returns (CollectReply);   // client streaming
+  rpc Chat(stream SayRequest) returns (stream SayReply);   // bidirectional streaming
+}
+
+// text "sleep:<ms>" waits that long first (deadline / cancel tests); "fail:<code>" returns that gRPC status.
+message SayRequest { string text = 1; }
+message SayReply {
+  string text = 1;
+  uint32 seq = 2;
+  string key_exchange = 3;            // TLS key exchange group of the connection this server terminated ("plaintext" on h2c)
+  string forwarded_key_exchange = 4;  // value of the x-unicomm-key-exchange request header: set by "unicomm serve" to the front-leg group
+}
+message RepeatRequest { string text = 1; uint32 count = 2; uint32 interval_ms = 3; }
+message CollectReply { uint32 count = 1; uint64 bytes = 2; string first = 3; string key_exchange = 4; string forwarded_key_exchange = 5; }
