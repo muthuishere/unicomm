@@ -15,6 +15,7 @@ Status 2026-12-05: the build works, no code change was needed to compile. Cross-
 ## 3. [P0] TLS interop + downgrade prevention
 Accept: handshake matrix vs Chrome, Firefox, Safari, curl/OpenSSL 3.5+, Go 1.24+, Cloudflare; classical-only, TLS 1.2 and HRR-downgrade attempts refused with PQ_REQUIRED/TLS_HANDSHAKE; results recorded.
 Known gap: HTTP/3 cipher not observable (quinn); cnsa2 over HTTP/3 unsupported (rustls requires AES-128 for QUIC).
+Status: partly done 2026-12-05 (macOS arm64). Matrix vs curl 8.23/OpenSSL 4.1.1, OpenSSL 3.6.5, Apple curl (LibreSSL), Go crypto/tls, rustls/quinn, hand-built ClientHellos and Cloudflare; classical-only, TLS 1.2 and HRR downgrade attempts refused on pq-required/cnsa2. Results: docs/interop-matrix.md. NOT done: Chrome/Firefox/Safari (manual steps listed there), Cloudflare connecting to our server (needs a tunnel), Linux/Windows.
 
 ## 4. [P1] Load balancer compatibility (ADR-0011)
 Accept: TLS 1.3 + X25519MLKEM768 end to end through the LB (terminate-and-reencrypt and passthrough), mTLS to backends, WSS and HTTP/3 verified.
@@ -25,6 +26,7 @@ Accept: owner-approved ML-DSA-87 release key held in an HSM/sec; public key pinn
 
 ## 6. [P1] Classical vs hybrid performance benchmarks
 Accept: reproducible handshake latency, throughput, bytes-on-wire and CPU for X25519 vs X25519MLKEM768 vs MLKEM1024 over TCP and QUIC, with p50/p99, on macOS/Linux/Windows.
+Status: partly done 2026-12-05: macOS arm64 only, loopback only, sequential handshakes. Tool mvp/src/bin/pqbench.rs, results and exact command in docs/benchmarks.md. NOT done: Linux, Windows, real-network RTT/loss, concurrency/saturation.
 
 ## 7. [P1] Independent security audit
 Accept: external firm reviews core TLS config, FFI boundary, CLI trust/bundle handling and signing; findings tracked. Self-review/agent review is NOT a substitute and is labelled as such.

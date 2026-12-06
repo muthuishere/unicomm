@@ -42,3 +42,6 @@ tokio-util = { version = "0.7", features = ["compat"] }
 [[bin]]
 name = "unicomm-relay"
 path = "src/bin/relay.rs"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191" # pqbench: getrusage for CPU time (not built on Windows)
