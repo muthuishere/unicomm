@@ -2,7 +2,7 @@
 # unicomm installer for macOS and Linux: one binary, "unicomm", on your PATH.
 #   ./install.sh                 install the latest release (SHA256-verified) and put unicomm on PATH
 #   ./install.sh --setup         ... then run `unicomm cert setup` (local CA, localhost cert, OS/browser trust; sudo)
-#   ./install.sh --version 0.1.2 install a specific version
+#   ./install.sh --version 0.1.3 install a specific version
 #   ./install.sh --uninstall     remove trust, the binary and the PATH entries (keeps ~/.unicomm unless --purge)
 # curl -fsSL https://github.com/muthuishere/unicomm/releases/latest/download/install.sh | sh -s -- --setup
 # Source: GitHub Releases of muthuishere/unicomm (override: UNICOMM_DOWNLOAD_BASE=<url or dir with the archive + SHA256SUMS>).

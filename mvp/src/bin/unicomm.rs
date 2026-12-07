@@ -94,7 +94,7 @@ enum Cmd {
     Update {
         /// Only report the latest version
         #[arg(long)] check: bool,
-        /// Install this version instead of the latest (e.g. 0.1.2)
+        /// Install this version instead of the latest (e.g. 0.1.3)
         #[arg(long)] version: Option<String>,
     },
     /// Cryptographic inventory (CBOM): local certs + live TLS endpoints vs CNSA 2.0. Exit 4 if any HIGH finding.

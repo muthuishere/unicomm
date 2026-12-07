@@ -9,6 +9,7 @@ WORKDIR /src/mvp
 COPY mvp/Cargo.toml mvp/Cargo.lock ./
 COPY mvp/src src
 COPY mvp/skills skills
+COPY mvp/schema schema
 RUN cargo build --release --locked
 
 FROM build AS pkg
@@ -38,6 +39,7 @@ WORKDIR /src/mvp
 COPY mvp/Cargo.toml mvp/Cargo.lock ./
 COPY mvp/src src
 COPY mvp/skills skills
+COPY mvp/schema schema
 # explicit --target keeps proc-macros (host) out of the crt-static flags
 RUN T=$(rustc -vV | sed -n 's/^host: //p') && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --bin unicomm --target $T \
  && strip --strip-unneeded target/$T/release/unicomm && cp target/$T/release/unicomm /unicomm-static

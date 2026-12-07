@@ -4,7 +4,7 @@ rem unicomm installer for Windows: one file, cmd.exe only (uses the curl.exe, ta
 rem Installs the single "unicomm" binary from GitHub Releases (SHA256-verified) and puts it on your user PATH.
 rem   install.cmd                  install the latest release
 rem   install.cmd --setup          ... then run: unicomm cert setup  (local CA, localhost cert, trust; UAC/confirmation)
-rem   install.cmd --version 0.1.2  install a specific version
+rem   install.cmd --version 0.1.3  install a specific version
 rem   install.cmd --uninstall [--purge]
 rem Also accepted: /setup, -Setup, -Version X, -Uninstall, -Purge.
 rem Env: UNICOMM_BIN_DIR (default %USERPROFILE%\.unicomm\bin), UNICOMM_DOWNLOAD_BASE (URL or folder holding the zip + SHA256SUMS).

@@ -92,9 +92,9 @@ nav a[aria-current=page]{box-shadow:inset 2px 0 0 var(--acc);background:var(--gl
 details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;color:var(--acc)}details.why p{margin:4px 0 0;color:var(--mut)}
 </style></head><body>
 <a class="skip" href="#main">Skip to content</a>
-<div class="topbar"><div class="brand"><div class="logo" aria-hidden="true">U</div><b>UniComm</b><span class="verbadge" title="Prototype, not audited">v0.1.2 alpha</span></div><button class="btn2" id="menu" aria-expanded="false" aria-controls="nav">Menu</button></div>
+<div class="topbar"><div class="brand"><div class="logo" aria-hidden="true">U</div><b>UniComm</b><span class="verbadge" title="Prototype, not audited">v0.1.3 alpha</span></div><button class="btn2" id="menu" aria-expanded="false" aria-controls="nav">Menu</button></div>
 <nav id="nav" aria-label="Sections">
-<div class="brand"><div class="logo" aria-hidden="true">U</div><b>UniComm</b><span class="verbadge" title="Prototype, not audited">v0.1.2 alpha</span></div><div class="sub">post-quantum HTTPS · HTTP/3 · WebSocket · gRPC<br>prototype, not audited</div>
+<div class="brand"><div class="logo" aria-hidden="true">U</div><b>UniComm</b><span class="verbadge" title="Prototype, not audited">v0.1.3 alpha</span></div><div class="sub">post-quantum HTTPS · HTTP/3 · WebSocket · gRPC<br>prototype, not audited</div>
 <div class="grp">Start</div><a href="#overview" data-r="overview">Overview</a><a href="#get" data-r="get">Get UniComm</a>
 <div class="grp">Tools</div><a href="#tools" data-r="tools">All tools</a><a href="#tools/check" data-r="tools/check">Site / API checker</a><a href="#tools/request" data-r="tools/request">Request runner</a><a href="#tools/compare" data-r="tools/compare">Policy compare</a><a href="#tools/cbom" data-r="tools/cbom">CBOM / CNSA 2.0</a><a href="#tools/browser" data-r="live">Your own browser</a><a href="/playground">PQ crypto playground &#8599;</a>
 <div class="grp">Live demos</div><a href="#streaming" data-r="streaming">Streaming lab</a><a href="#media" data-r="media">Video &amp; media</a><a href="#chat" data-r="chat">Live chat</a><a href="#webrtc" data-r="webrtc">WebRTC call</a>
@@ -117,7 +117,7 @@ details.why{margin-top:4px;font-size:.85em}details.why summary{cursor:pointer;co
 
 <div id="get" style="scroll-margin-top:16px"></div>
 <h3 style="margin-top:28px">Get UniComm</h3>
-<p class="lead">Pick your language, OS and policy. You get the install command, a minimal program that calls <b>this site</b> (<code class="hostn"></code>), and the output to expect. Release <code>v0.1.2</code>: <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.2">github.com/muthuishere/unicomm/releases/tag/v0.1.2</a>.</p>
+<p class="lead">Pick your language, OS and policy. You get the install command, a minimal program that calls <b>this site</b> (<code class="hostn"></code>), and the output to expect. Release <code>v0.1.3</code>: <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.3">github.com/muthuishere/unicomm/releases/tag/v0.1.3</a>.</p>
 <div class="card">
 <fieldset><legend>Language</legend><div class="seg" id="pk-lang" role="radiogroup"></div></fieldset>
 <fieldset><legend>Operating system</legend><div class="seg" id="pk-os"></div></fieldset>
@@ -328,7 +328,7 @@ cargo build --release
 <p>Open TCP 80, 443, 8444-8446 and <b>UDP 443, 8444, 8446</b> (HTTP/3). This site runs that command in a Docker container with host networking on a small VPS, with a Let's Encrypt certificate.</p></section>
 
 <section id="download"><h2>Download</h2>
-<p>Release <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.2">v0.1.2</a>: archives named <code>unicomm-v0.1.2-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> (<code>.zip</code> on Windows) for macOS arm64, Linux x64, Linux arm64 and Windows x64, with the single <code>unicomm</code> binary (<code>unicomm curl</code>, <code>server</code>, <code>cert</code>, <code>proxy</code>, <code>relay</code>, <code>update</code>), the shared library, the C header, install scripts and SHA256SUMS. If an asset for your platform is not listed yet on the release page, build from source (see <a href="#selfhost">Run this server</a>).</p>
+<p>Release <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.3">v0.1.3</a>: archives named <code>unicomm-v0.1.3-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> (<code>.zip</code> on Windows) for macOS arm64, Linux x64, Linux arm64 and Windows x64, with the single <code>unicomm</code> binary (<code>unicomm curl</code>, <code>server</code>, <code>cert</code>, <code>proxy</code>, <code>relay</code>, <code>update</code>), the shared library, the C header, install scripts and SHA256SUMS. If an asset for your platform is not listed yet on the release page, build from source (see <a href="#selfhost">Run this server</a>).</p>
 <p>The <a href="#get">Get UniComm</a> picker writes the exact commands for your platform. Older: <a href="https://github.com/muthuishere/unicomm/releases/tag/v0.1.0">v0.1.0</a> (macOS arm64 and Windows x64 only).</p>
 <p>Source, ADRs, benchmarks and the interop matrix: <a href="https://github.com/muthuishere/unicomm">github.com/muthuishere/unicomm</a> (Apache-2.0).</p></section>
 
@@ -532,7 +532,7 @@ function cp(t){if(navigator.clipboard&&window.isSecureContext)return navigator.c
 function fb(t){const a=document.createElement("textarea");a.value=t;document.body.appendChild(a);a.select();try{document.execCommand("copy")}catch(e){}a.remove()}
 document.addEventListener("click",e=>{const b=e.target.closest(".copy");if(!b)return;const c=b.parentNode.querySelector("code");cp((c||b.parentNode).textContent).then(()=>{b.textContent="copied";setTimeout(()=>{b.textContent="copy"},1200)})});
 function P(t){return '<pre><code>'+esc(t)+'</code><button class="copy" type="button">copy</button></pre>'}
-const REL="v0.1.2",GH="https://github.com/muthuishere/unicomm",DOCS=GH+"/blob/main/docs/post-quantum-tls.md",LIBDOCS="https://muthuishere.github.io/unicomm/";
+const REL="v0.1.3",GH="https://github.com/muthuishere/unicomm",DOCS=GH+"/blob/main/docs/post-quantum-tls.md",LIBDOCS="https://muthuishere.github.io/unicomm/";
 const OSES=[["macos-arm64","macOS arm64","libunicomm_core.dylib"],["linux-x64","Linux x64","libunicomm_core.so"],["linux-arm64","Linux arm64","libunicomm_core.so"],["windows-x64","Windows x64","unicomm_core.dll"]];
 const LANGS=[["rust","Rust"],["go","Go"],["ts","TypeScript / Node"],["py","Python"],["cs","C# / .NET"],["java","Java"],["cli","CLI"]];
 const POLS=[["hybrid","hybrid","PQ first, classical fallback"],["pq-required","pq-required","refuses classical"],["cnsa2","cnsa2","ML-KEM-1024, own CA"]];
