@@ -24,7 +24,8 @@ if [ "$MODE" = uninstall ]; then
   U="$BIN_DIR/unicomm"; [ -x "$U" ] || U="$(command -v unicomm 2>/dev/null || true)"
   [ -n "$U" ] && "$U" cert remove || true
   rm -f "$BIN_DIR/unicomm" "$BIN_DIR/libunicomm_core".* "$LINK_DIR/unicomm" 2>/dev/null || true
-  for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
+  SHELL="${SHELL:-}"   # unset in minimal containers; set -u would abort here
+for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
     [ -f "$rc" ] && grep -q "$MARK" "$rc" && { grep -v "$MARK" "$rc" > "$rc.tmp" && cat "$rc.tmp" > "$rc"; rm -f "$rc.tmp"; }
   done
   [ "$PURGE" = 1 ] && rm -rf "$HOME/.unicomm" && echo "removed ~/.unicomm (CA and certs)"
@@ -76,6 +77,7 @@ echo "installed: $BIN_DIR/unicomm ($("$BIN_DIR/unicomm" --version))"
 
 # PATH: symlink into LINK_DIR when writable without sudo, and always add BIN_DIR to the shell profiles (idempotent).
 if [ -d "$LINK_DIR" ] && [ -w "$LINK_DIR" ]; then ln -sf "$BIN_DIR/unicomm" "$LINK_DIR/unicomm" && echo "linked $LINK_DIR/unicomm"; fi
+SHELL="${SHELL:-}"   # unset in minimal containers; set -u would abort here
 for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
   case "$rc" in */.zshrc) [ "${SHELL##*/}" = zsh ] || [ -f "$rc" ] || continue;; */.bashrc) [ "${SHELL##*/}" = bash ] || [ -f "$rc" ] || continue;; esac
   grep -q "$MARK" "$rc" 2>/dev/null || { printf '\nexport PATH="%s:$PATH" %s\n' "$BIN_DIR" "$MARK" >> "$rc"; echo "added $BIN_DIR to PATH in $rc"; }
