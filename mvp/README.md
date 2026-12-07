@@ -258,3 +258,7 @@ openssl 4.1 s_client -groups X25519MLKEM768 :8443           Negotiated TLS1.3 gr
 - HTTP/2 is offered through ALPN, but the clients use HTTP/1.1.
 - quinn exposes the negotiated QUIC group only behind its `__rustls-post-quantum-test` feature (enabled here; it adds just that field). The QUIC cipher is still not exposed.
 - No load balancer, mTLS to replicas or config file yet (docs ADR-0010/0011). The cnsa2 chain has a P-384 root, so it is not yet fully CNSA 2.0 (ADR-0016).- macOS system curl (LibreSSL) can't do the hybrid. Use `unicomm curl`, OpenSSL 3.5+ or a current browser.
+
+## Roadmap (open issues)
+
+Agentic-first contract (global --json, structured errors, exit-code table, help that never blocks, unicomm as MCP tools): #27-#31. Hand verification and interop of the gRPC tooling: #32-#34. Test port hygiene: #35.
