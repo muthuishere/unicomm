@@ -3,7 +3,7 @@ use std::time::Duration;
 use unicomm_core::check::{badge_svg, gate, parse_ssh_target, BadgeCache, BadgeVal, Check, Report, Status};
 
 fn row(id: &str, s: Status) -> Check { Check { id: id.into(), label: id.into(), status: s, detail: String::new(), fix: String::new() } }
-fn rep(rows: &[(&str, Status)]) -> Report { Report { target: "t".into(), checks: rows.iter().map(|(i, s)| row(i, *s)).collect(), post_quantum: false, protocols: Some(serde_json::json!({})) } }
+fn rep(rows: &[(&str, Status)]) -> Report { Report { target: "t".into(), checks: rows.iter().map(|(i, s)| row(i, *s)).collect(), post_quantum: false, chain: vec![], protocols: Some(serde_json::json!({})) } }
 use Status::*;
 const FULL: &[(&str, Status)] = &[("reachable", Pass), ("tls-version", Pass), ("kx-hybrid", Pass), ("kx-pq-required", Pass), ("classical-downgrade", Pass),
     ("cert-key", Pass), ("cert-expiry", Pass), ("cert-trust", Pass), ("hsts", Pass)];
@@ -20,8 +20,8 @@ fn formula_is_weight_times_credit_over_weights_of_scored_rows() {
     let r = with(&[("kx-hybrid", Fail), ("classical-downgrade", Warn)]).readiness().unwrap();
     assert_eq!((r.possible, r.earned_half, r.score), (90, 110, Some(61)));
     let j = with(&[("kx-hybrid", Fail)]).json();
-    assert_eq!(j["score_breakdown"]["possible"], 90); assert!(j["score_breakdown"]["formula"].as_str().unwrap().contains("not a fail"));
-    assert_eq!(j["score_breakdown"]["rows"].as_array().unwrap().len(), 9);
+    assert_eq!(j["readiness"]["breakdown"]["possible"], 90); assert!(j["readiness"]["breakdown"]["formula"].as_str().unwrap().contains("not a fail"));
+    assert_eq!(j["readiness"]["breakdown"]["rows"].as_array().unwrap().len(), 9);
 }
 #[test]
 fn skipped_and_info_rows_leave_the_denominator() {
@@ -36,7 +36,7 @@ fn nothing_scoreable_means_no_score_never_a_number() {
     let r = rep(&[("reachable", Skip), ("hsts", Skip)]).readiness().unwrap();
     assert_eq!((r.score, r.level), (None, 0));
     assert!(rep(&[("files-scanned", Info), ("cbom-inventory", Pass)]).readiness().is_none(), "folder reports carry no score");
-    assert!(rep(&[("files-scanned", Info)]).json().get("score").is_none());
+    assert!(rep(&[("files-scanned", Info)]).json().get("readiness").is_none());
 }
 #[test]
 fn level_rules() {
@@ -58,7 +58,7 @@ fn level_rules() {
 #[test]
 fn level_and_name_in_json() {
     let j = rep(FULL).json();
-    assert_eq!(j["level"], 4); assert!(j["level_name"].as_str().unwrap().contains("enforced")); assert_eq!(j["score"], 100);
+    assert_eq!(j["readiness"]["level"], 4); assert!(j["readiness"]["level_name"].as_str().unwrap().contains("enforced")); assert_eq!(j["readiness"]["score"], 100);
     assert!(rep(FULL).table(unicomm_core::Policy::Hybrid).contains("level 4 of 4"));
 }
 #[test]

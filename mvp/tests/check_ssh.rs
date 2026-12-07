@@ -41,7 +41,7 @@ async fn pq_first_is_pass_level_3() {
     assert_eq!(st(&r, "ssh-reachable"), "pass"); assert_eq!(st(&r, "ssh-kex-pq"), "pass"); assert_eq!(st(&r, "ssh-hostkey"), "pass");
     assert!(r.post_quantum);
     let j = r.json();
-    assert_eq!(j["level"], 3); assert_eq!(j["score"], 100);
+    assert_eq!(j["readiness"]["level"], 3); assert_eq!(j["readiness"]["score"], 100);
     assert_eq!(j["protocols"]["ssh"]["mlkem768x25519_offered"], true); assert_eq!(j["protocols"]["ssh"]["pq_preferred"], true);
     assert_eq!(j["protocols"]["ssh"]["banner"], "SSH-2.0-OpenSSH_10.0");
     assert_eq!(r.exit_code(), 0);
@@ -51,21 +51,21 @@ async fn pq_offered_not_first_is_warn() {
     let port = fake("SSH-2.0-OpenSSH_9.9\r\n", kexinit_packet(&["curve25519-sha256", "mlkem768x25519-sha256"], HK)).await;
     let r = check_url(&format!("ssh://127.0.0.1:{port}"), &opts()).await.unwrap();
     assert_eq!(st(&r, "ssh-kex-pq"), "warn"); assert!(!r.post_quantum);
-    assert_eq!(r.json()["level"], 2);
+    assert_eq!(r.json()["readiness"]["level"], 2);
     assert_eq!(r.exit_code(), 0, "a warn is not a fail");
 }
 #[tokio::test]
 async fn pq_absent_is_fail_and_exit_4() {
     let port = fake("SSH-2.0-OpenSSH_8.9\r\n", kexinit_packet(&["curve25519-sha256", "ecdh-sha2-nistp256"], HK)).await;
     let r = check_url(&format!("ssh://127.0.0.1:{port}"), &opts()).await.unwrap();
-    assert_eq!(st(&r, "ssh-kex-pq"), "fail"); assert_eq!(r.json()["level"], 1); assert_eq!(r.exit_code(), 4);
-    assert!(r.json()["score"].as_u64().unwrap() < 60);
+    assert_eq!(st(&r, "ssh-kex-pq"), "fail"); assert_eq!(r.json()["readiness"]["level"], 1); assert_eq!(r.exit_code(), 4);
+    assert!(r.json()["readiness"]["score"].as_u64().unwrap() < 60);
 }
 #[tokio::test]
 async fn weak_sha1_kex_and_legacy_hostkeys_warn() {
     let port = fake("SSH-2.0-old\r\n", kexinit_packet(&["diffie-hellman-group14-sha1", "curve25519-sha256"], &["ssh-rsa", "ssh-ed25519"])).await;
     let r = check_url(&format!("ssh://127.0.0.1:{port}"), &opts()).await.unwrap();
-    assert_eq!(st(&r, "ssh-kex-weak"), "warn"); assert_eq!(st(&r, "ssh-hostkey"), "warn"); assert_eq!(r.json()["level"], 0);
+    assert_eq!(st(&r, "ssh-kex-weak"), "warn"); assert_eq!(st(&r, "ssh-hostkey"), "warn"); assert_eq!(r.json()["readiness"]["level"], 0);
 }
 #[tokio::test]
 async fn banner_with_preamble_lines_is_accepted() {
@@ -120,5 +120,5 @@ async fn public_guard_refuses_other_ports_and_private_addresses() {
 async fn closed_port_is_a_fail_row_not_a_panic() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port(); drop(l);
     let r = check_url(&format!("ssh://127.0.0.1:{port}"), &opts()).await.unwrap();
-    assert_eq!(st(&r, "ssh-reachable"), "fail"); assert_eq!(r.json()["level"], 0);
+    assert_eq!(st(&r, "ssh-reachable"), "fail"); assert_eq!(r.json()["readiness"]["level"], 0);
 }

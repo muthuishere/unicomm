@@ -59,7 +59,7 @@ Date: 7 December 2026. Status: the TLS policy, the proxy, relay, gRPC (client, s
 | 0018 | CBOM and live weak-crypto detection | Proposed |
 | 0019 | ML-DSA-87 release signing | Proposed |
 | 0020 | Configurable TLS policy; hybrid default | Accepted |
-| 0021 | `unicomm-relay`: Rust data plane for the OwnShop shop relay (websocket + yamux, forward leg, UniComm TLS policy) | Proposed |
+| 0021 | `unicomm relay`: Rust data plane for the OwnShop shop relay (websocket + yamux, forward leg, UniComm TLS policy) | Proposed |
 | 0022 | unitunnel: our own HTTP tunnel service on the UniComm relay | Proposed |
 | 0023 | Protocol, transport and codec coverage: matrix, FlatBuffers envelope, no tonic, WebTransport on wtransport, known gaps | Proposed |
 | 0024 | MCP gateway on ToolNexus: what is taken, credentials, access control, gaps | Proposed |

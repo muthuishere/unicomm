@@ -34,8 +34,54 @@ fn ck(id: &str, label: &str, status: Status, detail: impl Into<String>, fix: imp
 }
 
 #[derive(Clone, Debug)]
-pub struct Report { pub target: String, pub checks: Vec<Check>, pub post_quantum: bool, pub protocols: Option<Value> }
+pub struct Report { pub target: String, pub checks: Vec<Check>, pub post_quantum: bool, pub chain: Vec<ChainRow>, pub protocols: Option<Value> }
+#[derive(Clone, Debug)]
+pub struct ChainRow { pub role: String, pub name: String, pub key: String, pub sig: String, pub days: i64, pub p256_ca: bool, pub weak: bool }
+
+/// Chrome stops trusting ECDSA P-256 CA keys on this date (Chrome Root Program, announced 2026-12-03).
+pub const P256_DEADLINE: &str = "2027-03-15";
+fn chain_rows(ders: &[Vec<u8>]) -> Vec<ChainRow> {
+    use x509_parser::prelude::*;
+    let n = ders.len();
+    ders.iter().enumerate().filter_map(|(i, d)| {
+        let c = cbom::parse_cert(d).ok()?;
+        let (_, x) = X509Certificate::from_der(d).ok()?;
+        let v = x.validity();
+        let days = (v.not_after.timestamp() - v.not_before.timestamp()) / 86400;
+        let cn = x.subject().iter_common_name().next().and_then(|a| a.as_str().ok()).unwrap_or("?").to_string();
+        let key = if c.key_detail.is_empty() { c.key_alg.clone() } else { format!("{} {}", c.key_alg, c.key_detail) };
+        let role = if i == 0 { "leaf" } else if i + 1 == n && c.issuer == c.subject { "root" } else { "intermediate" };
+        let p256_ca = i > 0 && c.key_alg == "EC" && c.key_detail == "P-256";
+        let weak = (c.key_alg == "RSA" && c.key_detail.parse::<u32>().unwrap_or(0) < 2048) || c.sig_alg.to_ascii_lowercase().contains("sha1");
+        Some(ChainRow { role: role.into(), name: cn, key, sig: c.sig_alg, days, p256_ca, weak })
+    }).collect()
+}
+
 impl Report {
+    /// Score v2: traffic 60 (key exchange 45 + TLS 1.3 15) + certificates 40 (strength 28 + lifetime 12). Method: /methodology.
+    pub fn score(&self) -> Option<(u32, u32, u32, &'static str)> {
+        if self.chain.is_empty() { return None; }
+        let st = |id: &str| self.checks.iter().find(|c| c.id == id).map(|c| c.status);
+        let kx = if self.post_quantum { 45 } else { 0 };
+        let proto = match st("tls-version") { Some(Status::Pass) => 15, Some(_) => 8, None => 0 };
+        let traffic = kx + proto;
+        let leaf = &self.chain[0];
+        let pq = self.chain.iter().all(|r| r.key.starts_with("ML-DSA") || r.key.starts_with("SLH-DSA"));
+        let rsa_bits = |r: &ChainRow| if r.key.starts_with("RSA ") { r.key[4..].parse::<u32>().unwrap_or(0) } else { 99999 };
+        let strong = |r: &ChainRow| (r.key == "EC P-384" || r.key == "EC P-521" || rsa_bits(r) >= 3072 || r.key.starts_with("ML-DSA"));
+        let expired = st("cert-expiry") == Some(Status::Fail);
+        let trusted = st("cert-trust") == Some(Status::Pass);
+        let strength = if expired || !trusted || self.chain.iter().any(|r| r.weak) { 0 }
+            else if self.chain.iter().any(|r| r.p256_ca) { 0 }
+            else if pq { 28 } else if self.chain.iter().all(strong) { 24 }
+            else if self.chain.iter().all(|r| strong(r) || r.key == "RSA 2048") { 18 } else { 2 };
+        let life = if strength == 0 { 0 } else if leaf.days <= 100 { 12 } else if leaf.days <= 200 { 8 } else if leaf.days <= 400 { 4 } else { 0 };
+        let certs = strength + life;
+        let mut total = traffic + certs;
+        if self.chain.iter().any(|r| r.p256_ca) { total = total.min(60); }
+        let grade = match total { 97..=100 => "A+", 88..=96 => "A", 82..=87 => "A-", 75..=81 => "B+", 65..=74 => "B", 50..=64 => "C", 35..=49 => "D", _ => "F" };
+        Some((total, traffic, certs, grade))
+    }
     pub fn summary(&self) -> (usize, usize, usize) {
         let n = |s| self.checks.iter().filter(|c| c.status == s).count();
         (n(Status::Pass), n(Status::Warn), n(Status::Fail))
@@ -47,10 +93,12 @@ impl Report {
             "checks": self.checks.iter().map(|c| json!({"id": c.id, "label": c.label, "status": c.status.json(), "detail": c.detail, "fix": c.fix})).collect::<Vec<_>>(),
             "summary": {"pass": pass, "warn": warn, "fail": fail},
             "post_quantum": self.post_quantum,
+            "chain": self.chain.iter().map(|r| json!({"role": r.role, "name": r.name, "key": r.key, "signature": r.sig, "lifetime_days": r.days, "p256_ca": r.p256_ca})).collect::<Vec<_>>(),
+            "score": self.score().map(|(t, tr, ce, g)| json!({"total": t, "traffic": tr, "traffic_max": 60, "certificates": ce, "certificates_max": 40, "grade": g})),
         });
         if let Some(p) = &self.protocols { v["protocols"] = p.clone(); } // endpoint checks only; folder checks keep the original shape
-        if let Some(r) = self.readiness() { // endpoint and ssh reports only: folder reports have no weighted rows, so no score
-            v["score"] = json!(r.score); v["level"] = json!(r.level); v["level_name"] = json!(r.level_name); v["score_breakdown"] = r.breakdown_json();
+        if let Some(r) = self.readiness() { // endpoint and ssh reports only: folder reports have no weighted rows, so no readiness
+            v["readiness"] = json!({"score": r.score, "level": r.level, "level_name": r.level_name, "breakdown": r.breakdown_json()});
         }
         v
     }
@@ -198,7 +246,7 @@ fn offer_cfg(o: Offer, alpn: &[&[u8]]) -> Result<Arc<rustls::ClientConfig>> {
     Ok(Arc::new(cfg))
 }
 
-struct Hs { version: String, group: String, cipher: String, leaf: Option<Vec<u8>>, ms: u128 }
+struct Hs { version: String, group: String, cipher: String, leaf: Option<Vec<u8>>, chain: Vec<Vec<u8>>, ms: u128 }
 
 async fn connect_tls(addr: SocketAddr, host: &str, cfg: Arc<rustls::ClientConfig>, to: Duration) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let sni = ServerName::try_from(host.to_string()).map_err(|_| anyhow!("invalid server name"))?;
@@ -214,7 +262,7 @@ fn hs_of(s: &tokio_rustls::client::TlsStream<TcpStream>, t0: Instant) -> Hs {
     Hs { version: c.protocol_version().map(|v| format!("{v:?}")).unwrap_or("?".into()),
         group: c.negotiated_key_exchange_group().map(|g| format!("{:?}", g.name())).unwrap_or("none".into()),
         cipher: c.negotiated_cipher_suite().map(|s| format!("{:?}", s.suite())).unwrap_or("?".into()),
-        leaf: c.peer_certificates().and_then(|v| v.first()).map(|d| d.as_ref().to_vec()), ms: t0.elapsed().as_millis() }
+        leaf: c.peer_certificates().and_then(|v| v.first()).map(|d| d.as_ref().to_vec()), chain: c.peer_certificates().map(|v| v.iter().map(|d| d.as_ref().to_vec()).collect()).unwrap_or_default(), ms: t0.elapsed().as_millis() }
 }
 
 async fn handshake(addr: SocketAddr, host: &str, o: Offer, to: Duration) -> Result<Hs> {
@@ -429,7 +477,7 @@ pub async fn check_url(input: &str, o: &Opts) -> Result<Report> {
     if t.plain() {
         if o.guard == Guard::Strict { bail!("only https:// and wss:// targets are allowed"); }
         let st = if o.policy.requires_pq() { Status::Fail } else { Status::Warn };
-        return Ok(Report { target: t.display(), post_quantum: false, protocols: None, checks: vec![ck("plain-transport", "Transport encryption", st,
+        return Ok(Report { target: t.display(), post_quantum: false, protocols: None, chain: vec![], checks: vec![ck("plain-transport", "Transport encryption", st,
             format!("{} is plaintext: no TLS, so no key exchange to check", t.display()), format!("serve it over {} (TLS 1.3 with X25519MLKEM768)", if t.scheme == "ws" { "wss://" } else { "https://" }))] });
     }
     let inner = async {
@@ -438,7 +486,7 @@ pub async fn check_url(input: &str, o: &Opts) -> Result<Report> {
     };
     match tokio::time::timeout(o.timeout, inner).await {
         Ok(r) => r,
-        Err(_) => Ok(Report { target: t.display(), post_quantum: false, protocols: None, checks: vec![ck("timeout", "Completed in time", Status::Fail, format!("no answer within {}s", o.timeout.as_secs()), "check reachability, firewall and that the host speaks TLS on this port")] }),
+        Err(_) => Ok(Report { target: t.display(), post_quantum: false, protocols: None, chain: vec![], checks: vec![ck("timeout", "Completed in time", Status::Fail, format!("no answer within {}s", o.timeout.as_secs()), "check reachability, firewall and that the host speaks TLS on this port")] }),
     }
 }
 
@@ -471,7 +519,7 @@ async fn probe_endpoint(t: &Target, addr: SocketAddr, o: &Opts) -> Report {
         Ok(x) => x,
         Err(e) => {
             checks.push(ck("reachable", "TLS handshake", Status::Fail, format!("handshake with {addr} failed: {e}"), "check the host, port, firewall and that the port serves TLS; a PQ-only server must still accept a client that offers X25519MLKEM768"));
-            return Report { target: tgt, checks, post_quantum: false, protocols: None };
+            return Report { target: tgt, checks, post_quantum: false, protocols: None, chain: vec![] };
         }
     };
     let pq_ok = is_pq(&hs.group);
@@ -517,6 +565,13 @@ async fn probe_endpoint(t: &Target, addr: SocketAddr, o: &Opts) -> Report {
                 else { ck("cert-expiry", "Certificate expiry", Status::Pass, format!("{} days left ({})", c.days_left, c.not_after), "") });
         }
         None => { checks.push(ck("cert-signature", "Certificate signature", Status::Skip, "certificate not readable", "")); checks.push(ck("cert-expiry", "Certificate expiry", Status::Skip, "certificate not readable", "")); }
+    }
+    let chain = chain_rows(&hs.chain);
+    if chain.len() > 1 {
+        let p256: Vec<&ChainRow> = chain.iter().filter(|r| r.p256_ca).collect();
+        let desc = chain.iter().map(|r| format!("{} ({}, {})", r.name, r.role, r.key)).collect::<Vec<_>>().join(" -> ");
+        checks.push(if p256.is_empty() { ck("cert-chain", "Certificate chain", Status::Pass, format!("{} certificates, no ECDSA P-256 CA key: {desc}", chain.len()), "") }
+            else { ck("cert-chain", "Certificate chain", Status::Warn, format!("{} is an ECDSA P-256 CA key: Chrome stops trusting these on {P256_DEADLINE}; sites chaining to one get a full-page warning", p256[0].name), "ask your CA for a chain with P-384 (or RSA-3072+) CA keys, or switch CA") });
     }
     checks.push(match &trust {
         Ok(()) => ck("cert-trust", "Certificate trusted", Status::Pass, "chain and host name verify against the system roots", ""),
@@ -602,7 +657,7 @@ async fn probe_endpoint(t: &Target, addr: SocketAddr, o: &Opts) -> Report {
     };
     let protocols = json!({"grpc": grpc_json, "quic": quic_json, "webtransport": wt_json,
         "raw_quic": {"state": "unknown", "note": "raw QUIC uses private ALPNs, so a generic probe cannot tell; test it with unicomm quic"}});
-    Report { target: tgt, checks, post_quantum: pq_ok, protocols: Some(protocols) }
+    Report { target: tgt, checks, post_quantum: pq_ok, protocols: Some(protocols), chain }
 }
 
 // ---------- rate limit (used by the public /api routes) ----------
@@ -772,7 +827,7 @@ pub async fn check_dir(dir: &Path, o: &Opts, max: usize) -> Result<Report> {
         }
     }
     if skipped > 0 { checks.push(ck("endpoint-limit", "Endpoint limit", Status::Info, format!("{skipped} more endpoint(s) not probed (--max {max})"), "raise --max to check them")); }
-    Ok(Report { target: dir.display().to_string(), checks, post_quantum: all_pq, protocols: None })
+    Ok(Report { target: dir.display().to_string(), checks, post_quantum: all_pq, protocols: None, chain: vec![] })
 }
 
 // ---------- readiness score (0..100) and level (0..4) ----------
@@ -1028,7 +1083,7 @@ fn list_preview(v: &[String], n: usize) -> String { if v.len() > n { format!("{}
 pub fn ssh_report(target: &str, probe: Result<(String, KexInit)>) -> Report {
     let (banner, k) = match probe {
         Ok(x) => x,
-        Err(e) => return Report { target: target.into(), post_quantum: false, protocols: None, checks: vec![ck("ssh-reachable", "SSH banner and KEXINIT", Status::Fail, format!("{e:#}"), "check the host, the port and that an SSH 2 server answers there")] },
+        Err(e) => return Report { target: target.into(), post_quantum: false, protocols: None, chain: vec![], checks: vec![ck("ssh-reachable", "SSH banner and KEXINIT", Status::Fail, format!("{e:#}"), "check the host, the port and that an SSH 2 server answers there")] },
     };
     let mut checks = vec![ck("ssh-reachable", "SSH banner and KEXINIT", Status::Pass, format!("{banner}; {} key exchange algorithms offered", k.kex.len()), "")];
     // ext-info-s and kex-strict-s are protocol markers, not algorithms
@@ -1053,7 +1108,7 @@ pub fn ssh_report(target: &str, probe: Result<(String, KexInit)>) -> Report {
         "mlkem768x25519_offered": k.kex.iter().any(|a| a == "mlkem768x25519-sha256"), "sntrup761x25519_offered": k.kex.iter().any(|a| a.starts_with("sntrup761x25519-sha512")),
         "pq_preferred": pq_pos == Some(0),
         "note": "read from the unencrypted SSH_MSG_KEXINIT: what the server offers, not what a given client negotiates; no authentication was attempted"}});
-    Report { target: target.into(), post_quantum: pq_pos == Some(0), protocols: Some(protocols), checks }
+    Report { target: target.into(), post_quantum: pq_pos == Some(0), protocols: Some(protocols), checks, chain: vec![] }
 }
 
 /// unicomm check ssh://host[:22]. Strict guard: public IPs only and port 22 only (see SSH_PUBLIC_PORTS).
@@ -1124,12 +1179,23 @@ mod tests {
         assert!(parse_target("https://a.com:99999/").is_err());
     }
     #[test]
+    fn score_and_p256_cap() {
+        let row = |role: &str, key: &str, p256: bool| ChainRow { role: role.into(), name: "n".into(), key: key.into(), sig: "s".into(), days: 90, p256_ca: p256, weak: false };
+        let checks = || vec![ck("tls-version", "v", Status::Pass, "", ""), ck("cert-expiry", "e", Status::Pass, "", ""), ck("cert-trust", "t", Status::Pass, "", "")];
+        let good = Report { target: "x".into(), post_quantum: true, checks: checks(), protocols: None, chain: vec![row("leaf", "RSA 2048", false), row("intermediate", "RSA 2048", false)] };
+        assert_eq!(good.score(), Some((90, 60, 30, "A")));
+        let p256 = Report { target: "x".into(), post_quantum: true, checks: checks(), protocols: None, chain: vec![row("leaf", "EC P-256", false), row("intermediate", "EC P-256", true)] };
+        assert_eq!(p256.score(), Some((60, 60, 0, "C")));
+        let classical = Report { target: "x".into(), post_quantum: false, checks: checks(), protocols: None, chain: vec![row("leaf", "RSA 2048", false)] };
+        assert_eq!(classical.score(), Some((45, 15, 30, "D")));
+    }
+    #[test]
     fn json_shape() {
-        let r = Report { target: "https://x".into(), post_quantum: true, protocols: None, checks: vec![
+        let r = Report { target: "https://x".into(), post_quantum: true, protocols: None, chain: vec![], checks: vec![
             ck("a", "A", Status::Pass, "d", ""), ck("b", "B", Status::Warn, "d", "f"), ck("c", "C", Status::Fail, "d", "f"), ck("d", "D", Status::Info, "d", ""), ck("e", "E", Status::Skip, "d", "")] };
         let j = r.json();
         let mut keys: Vec<&str> = j.as_object().unwrap().keys().map(|s| s.as_str()).collect(); keys.sort();
-        assert_eq!(keys, ["checks", "post_quantum", "summary", "target"]);
+        assert_eq!(keys, ["chain", "checks", "post_quantum", "score", "summary", "target"]);
         assert_eq!(j["summary"], json!({"pass": 1, "warn": 1, "fail": 1}));
         assert_eq!(j["post_quantum"], json!(true));
         let mut ck_keys: Vec<&str> = j["checks"][0].as_object().unwrap().keys().map(|s| s.as_str()).collect(); ck_keys.sort();

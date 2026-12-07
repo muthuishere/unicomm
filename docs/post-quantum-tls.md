@@ -21,7 +21,7 @@ Status: prototype. Everything marked *verified* below runs in `task check`; ever
 - **C ABI v2** (`mvp/include/unicomm.h`): `uni_request_json` with JSON options and stable error codes (ADR-0017).
 - **Five bindings:** Go, Python, TypeScript, C#, Java, all thin wrappers over the C ABI (`mvp/bindings/`).
 - **CLI `unicomm`:** local CA, certificates, OS trust install, bundles (ADR-0012), CBOM (ADR-0018), release signing (ADR-0019).
-- **`pqcurl`:** a curl-like client that requires post-quantum key exchange.
+- **`unicomm curl`:** a curl-like client that requires post-quantum key exchange.
 - TLS on every hop, including behind a gateway (ADR-0010); a load balancer design is in ADR-0011 but not built.
 
 ## TLS policies

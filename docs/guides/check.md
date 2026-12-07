@@ -21,7 +21,7 @@ credit: pass = 1, warn = 0.5, fail = 0
 
 - Rows that are skipped or informational (status `skip` or `info`: unknown, not applicable, or not yet meaningful) are **left out of the denominator**. Unknown is never a fail.
 - If every weighted row was skipped there is no score (`score: null`), never a default number. Folder targets carry no score.
-- The JSON report has `score`, `level`, `level_name` and `score_breakdown` (formula, points earned, points possible, each counted row with its weight and points, and the list of excluded rows), so any number can be recomputed by hand.
+- The JSON report keeps the chain-based `score` object (`total`, `traffic`, `certificates`, `grade`) and adds a `readiness` object with `score`, `level`, `level_name` and `breakdown` (formula, points earned, points possible, each counted row with its weight and points, and the list of excluded rows), so any number can be recomputed by hand.
 
 TLS row weights: `reachable` / `timeout` / `plain-transport` 10, `tls-version` 10, `kx-hybrid` 30, `kx-pq-required` 10, `classical-downgrade` 10, `cert-signature` / `cert-expiry` / `cert-trust` / `cert-key` / `hsts` 5 each, `http3` / `wss` / `grpc-kx` / `webtransport` 3 each. SSH rows: `ssh-reachable` 10, `ssh-kex-pq` 50, `ssh-kex-weak` 20, `ssh-hostkey` 10.
 
