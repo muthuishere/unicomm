@@ -2,7 +2,7 @@
 # unicomm installer for macOS and Linux: one binary, "unicomm", on your PATH.
 #   ./install.sh                 install the latest release (SHA256-verified) and put unicomm on PATH
 #   ./install.sh --setup         ... then run `unicomm cert setup` (local CA, localhost cert, OS/browser trust; sudo)
-#   ./install.sh --version 0.1.2 install a specific version
+#   ./install.sh --version 0.1.3 install a specific version
 #   ./install.sh --uninstall     remove trust, the binary and the PATH entries (keeps ~/.unicomm unless --purge)
 # curl -fsSL https://github.com/muthuishere/unicomm/releases/latest/download/install.sh | sh -s -- --setup
 # Source: GitHub Releases of muthuishere/unicomm (override: UNICOMM_DOWNLOAD_BASE=<url or dir with the archive + SHA256SUMS>).
@@ -24,7 +24,8 @@ if [ "$MODE" = uninstall ]; then
   U="$BIN_DIR/unicomm"; [ -x "$U" ] || U="$(command -v unicomm 2>/dev/null || true)"
   [ -n "$U" ] && "$U" cert remove || true
   rm -f "$BIN_DIR/unicomm" "$BIN_DIR/libunicomm_core".* "$LINK_DIR/unicomm" 2>/dev/null || true
-  for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
+  SHELL="${SHELL:-}"   # unset in minimal containers; set -u would abort here
+for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
     [ -f "$rc" ] && grep -q "$MARK" "$rc" && { grep -v "$MARK" "$rc" > "$rc.tmp" && cat "$rc.tmp" > "$rc"; rm -f "$rc.tmp"; }
   done
   [ "$PURGE" = 1 ] && rm -rf "$HOME/.unicomm" && echo "removed ~/.unicomm (CA and certs)"
@@ -76,6 +77,7 @@ echo "installed: $BIN_DIR/unicomm ($("$BIN_DIR/unicomm" --version))"
 
 # PATH: symlink into LINK_DIR when writable without sudo, and always add BIN_DIR to the shell profiles (idempotent).
 if [ -d "$LINK_DIR" ] && [ -w "$LINK_DIR" ]; then ln -sf "$BIN_DIR/unicomm" "$LINK_DIR/unicomm" && echo "linked $LINK_DIR/unicomm"; fi
+SHELL="${SHELL:-}"   # unset in minimal containers; set -u would abort here
 for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
   case "$rc" in */.zshrc) [ "${SHELL##*/}" = zsh ] || [ -f "$rc" ] || continue;; */.bashrc) [ "${SHELL##*/}" = bash ] || [ -f "$rc" ] || continue;; esac
   grep -q "$MARK" "$rc" 2>/dev/null || { printf '\nexport PATH="%s:$PATH" %s\n' "$BIN_DIR" "$MARK" >> "$rc"; echo "added $BIN_DIR to PATH in $rc"; }

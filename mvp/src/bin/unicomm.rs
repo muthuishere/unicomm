@@ -94,7 +94,7 @@ enum Cmd {
     Update {
         /// Only report the latest version
         #[arg(long)] check: bool,
-        /// Install this version instead of the latest (e.g. 0.1.2)
+        /// Install this version instead of the latest (e.g. 0.1.3)
         #[arg(long)] version: Option<String>,
     },
     /// Cryptographic inventory (CBOM): local certs + live TLS endpoints vs CNSA 2.0. Exit 4 if any HIGH finding.
@@ -725,7 +725,7 @@ fn main() -> Result<()> {
         Cmd::Cert { op: CertOp::Export { dest, encrypt, include_ca_key } } => bundle_export(&dest, encrypt, include_ca_key),
         Cmd::Cert { op: CertOp::Import { src, out, name } } => bundle_import(&src, out, name),
         Cmd::Curl { args } => { tokio::runtime::Runtime::new()?.block_on(unicomm_core::curl::main_with(args)); Ok(()) }
-        Cmd::Server { args } => { let mut a = vec!["unicomm server".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::server::run(a)) }
+        Cmd::Server { args } => { if args.iter().any(|x| x == "--help" || x == "-h") { println!("unicomm server: the demo/dev server (HTTPS+WSS+HTTP/3)\n\nFlags: --demo, --policy hybrid|pq-required|cnsa2|classical, --profile cnsa2, --public, --https-port, --http-port, --cert, --key, --domain, --cert-dir, --media-dir, --ui-port"); return Ok(()); } let mut a = vec!["unicomm server".to_string()]; a.extend(args); tokio::runtime::Runtime::new()?.block_on(unicomm_core::server::run(a)) }
         Cmd::Grpc { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::grpc::run(args)),
         Cmd::Codec { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::codec::run(args)),
         Cmd::Mcp { args } => tokio::runtime::Runtime::new()?.block_on(unicomm_core::mcp::run(args)),
