@@ -3,7 +3,8 @@
 # and ML-DSA-87 signatures if a signing key is configured. Local only: no tag, no GitHub release, no upload.
 #   scripts/release.sh [--skip macos|linux|windows]... [--no-sign] [--no-smoke]
 # macOS: native cargo build (needs an Apple-silicon Mac). Linux: scripts/release-linux.sh (Docker).
-# Windows: cargo-xwin cross build (x86_64-pc-windows-msvc); skipped with a notice if cargo-xwin is missing.
+# Windows: cargo-xwin cross build (x86_64 and aarch64 pc-windows-msvc); each skipped with a notice if cargo-xwin is missing.
+# Windows arm64 also needs LLVM (brew install llvm) for clang-cl; scripts/xwin-shim/clang bridges cargo-xwin and cc-rs.
 # Signing: `unicomm sign` uses the key in $UNICOMM_HOME/signing (default ~/.unicomm/signing). The release key is an owner
 # decision (issue #5): with no key present, signing is skipped and the notice says so. Never run keygen from here.
 set -eu
@@ -47,6 +48,19 @@ if ! skipped windows; then
     cp "$ROOT/mvp/target/x86_64-pc-windows-msvc/release/unicomm_core.dll" "$w/$n/"
     rm -f "$DIST/$n.zip"; (cd "$w" && zip -qr "$DIST/$n.zip" "$n"); rm -rf "$w"
   else echo "Windows x64: skipped (cargo-xwin not installed)"; fi
+fi
+
+if ! skipped windows-arm64; then
+  LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}"
+  if command -v cargo-xwin >/dev/null 2>&1 && [ -x "$LLVM_BIN/clang-cl" ]; then
+    echo "== Windows arm64 (cargo-xwin) =="
+    rustup target add aarch64-pc-windows-msvc >/dev/null 2>&1 || true
+    (cd "$ROOT/mvp" && PATH="$ROOT/scripts/xwin-shim:$LLVM_BIN:$PATH" LLVM_BIN="$LLVM_BIN" cargo xwin build --release --locked --target aarch64-pc-windows-msvc \
+        --bin pq-mvp --bin pqcurl --bin unicomm --bin unicomm-relay --lib)
+    n="unicomm-v$VERSION-windows-arm64"; w="$(mktemp -d)"; stage "$w/$n" "$ROOT/mvp/target/aarch64-pc-windows-msvc/release" ".exe"
+    cp "$ROOT/mvp/target/aarch64-pc-windows-msvc/release/unicomm_core.dll" "$w/$n/"
+    rm -f "$DIST/$n.zip"; (cd "$w" && zip -qr "$DIST/$n.zip" "$n"); rm -rf "$w"
+  else echo "Windows arm64: skipped (needs cargo-xwin and LLVM clang-cl at $LLVM_BIN)"; fi
 fi
 
 echo "== SHA256SUMS =="

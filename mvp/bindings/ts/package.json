@@ -1,6 +1,6 @@
 {
-  "name": "@deemwar/unicomm",
-  "version": "0.2.0",
+  "name": "@muthuishere/unicomm",
+  "version": "0.1.1",
   "description": "HTTPS / HTTP/3 client with a configurable TLS 1.3 policy (hybrid ML-KEM by default) backed by the UniComm Rust core",
   "type": "module",
   "main": "unicomm.ts",

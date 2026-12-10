@@ -7,7 +7,13 @@ name = "unicomm"
 version = "0.1.1"
 description = "HTTPS / HTTP/3 client with a configurable TLS 1.3 key-exchange policy (hybrid ML-KEM by default) backed by the UniComm Rust core"
 requires-python = ">=3.9"
-license = { text = "Proprietary" }
+license = { text = "Apache-2.0" }
+authors = [{ name = "Deemwar" }]
+keywords = ["post-quantum", "tls", "ml-kem", "http3", "cnsa2"]
+classifiers = ["License :: OSI Approved :: Apache Software License", "Development Status :: 3 - Alpha"]
+
+[project.urls]
+Homepage = "https://github.com/muthuishere/unicomm"
 
 [tool.setuptools]
 packages = ["unicomm"]

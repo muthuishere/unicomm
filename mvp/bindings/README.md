@@ -104,7 +104,7 @@ except unicomm.UniCommError as e: print(e.code, e.hint)
 
 ### TypeScript (Node 24+, koffi) - `ts/unicomm.ts`
 ```ts
-import { Client, UniCommError } from "@deemwar/unicomm";
+import { Client, UniCommError } from "@muthuishere/unicomm";
 const c = new Client({ caPath: "ca.pem" });
 try { const r = await c.get("https://localhost:8443/"); console.log(r.status, r.keyExchange, r.json()); }
 catch (e) { if (e instanceof UniCommError) console.error(e.code, e.hint); }

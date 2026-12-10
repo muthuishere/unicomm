@@ -1,0 +1,5 @@
+#!/bin/sh
+# cargo-xwin (aarch64-pc-windows-msvc) hands the C compiler clang-cl style "/imsvc <dir>" flags, but cc-rs picks plain
+# "clang" for the ring/aws-lc assembly. Rewrite them to -isystem and call LLVM's clang. Used by scripts/release.sh only.
+for a; do shift; if [ "$a" = "/imsvc" ]; then set -- "$@" -isystem; else set -- "$@" "$a"; fi; done
+exec "${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}/clang" "$@"

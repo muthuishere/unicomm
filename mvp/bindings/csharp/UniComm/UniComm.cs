@@ -133,6 +133,8 @@ internal static partial class Native
         var env = Environment.GetEnvironmentVariable("UNICOMM_LIB");
         if (!string.IsNullOrEmpty(env)) { yield return env; yield break; }
         yield return Path.Combine(AppContext.BaseDirectory, FileName);
+        // NuGet: runtimes/<rid>/native/ next to the app when the package assets were not flattened
+        yield return Path.Combine(AppContext.BaseDirectory, "runtimes", System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, "native", FileName);
         foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
             for (var d = new DirectoryInfo(start); d != null; d = d.Parent)
             {

@@ -4,6 +4,7 @@ import koffi from "koffi";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 /** TLS key-exchange policy. HYBRID (default) prefers X25519MLKEM768 and falls back to classical groups. */
 export type Policy = "hybrid" | "pq-required" | "cnsa2" | "classical";
@@ -100,6 +101,8 @@ function candidates(): string[] {
   if (process.env.UNICOMM_LIB) return [process.env.UNICOMM_LIB];
   const here = path.dirname(fileURLToPath(import.meta.url));
   const out = [path.join(here, libName)];
+  // npm: the library ships in the per-platform package (@muthuishere/unicomm-<platform>-<arch>), an optionalDependency
+  try { out.push(createRequire(import.meta.url).resolve("@muthuishere/unicomm-" + process.platform + "-" + process.arch + "/" + libName)); } catch { /* not installed */ }
   for (const start of [process.cwd(), here]) {
     for (let d = start; ; d = path.dirname(d)) {
       out.push(path.join(d, "target", "release", libName), path.join(d, "mvp", "target", "release", libName));

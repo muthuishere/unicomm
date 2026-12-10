@@ -11,7 +11,7 @@ trust store plus `caPath` if given, HTTP/1.1 or HTTP/2 over TCP (`http3` for QUI
 |---|---|---|---|---|---|
 | Loads core via | purego (no cgo) | ctypes | koffi | LibraryImport | FFM |
 | Needs | Go 1.26 (go.mod) | 3.9+ | Node 24+ | .NET 10 | JDK 22+ |
-| Package in repo | `bindings/go/unicomm` | `bindings/python` (`unicomm` 0.3.0) | `@deemwar/unicomm` 0.2.0 | `Deemwar.UniComm` 0.2.0 | `bindings/java/UniComm.java` |
+| Package in repo | `bindings/go/unicomm` | `bindings/python` (`unicomm` 0.3.0) | `@muthuishere/unicomm` 0.2.0 | `Deemwar.UniComm` 0.2.0 | `bindings/java/UniComm.java` |
 | Client | `unicomm.Client{}` | `unicomm.Client()` | `new Client({})` | `new UniCommClient{}` | `UniComm.builder().build()` |
 | Policy | `Policy` field | `policy=` | `policy` | `Policy` property | `.policy(...)` |
 | Error | `*unicomm.Error` (`Code`, `Hint`) | `UniCommError` subclasses | `UniCommError` (`code`, `hint`) | `UniCommException` (`Code`, `Hint`) | `UniCommException` (`code()`, `hint()`) |
